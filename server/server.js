@@ -14,7 +14,7 @@ const ip = r => String(r.headers['x-forwarded-for'] || r.socket.remoteAddress ||
 const send = (ws, m, bin) => { if (ws.readyState === 1) ws.send(bin || typeof m === 'string' ? m : JSON.stringify(m), bin ? { binary: true } : undefined); };
 
 /* ---------- database ---------- */
-const entry = new mongoose.Schema({ n: String, on: { type: Boolean, default: true } }, { _id: false });
+const entry = new mongoose.Schema({ n: String, p: String, on: { type: Boolean, default: true } }, { _id: false });
 const User = mongoose.model('User', new mongoose.Schema({
   email: { type: String, unique: true, index: true }, name: String, pw: String, googleId: { type: String, index: true, sparse: true },
   lock: { mode: { type: String, default: 'none' }, salt: String, hash: String, fp: { type: Boolean, default: false } },   // the code people must type to open a locked app
@@ -25,7 +25,7 @@ const Device = mongoose.model('Device', new mongoose.Schema({
   owner: { type: mongoose.Schema.Types.ObjectId, index: true },
   type: { type: String, enum: ['phone', 'desktop'], default: 'desktop' }, lastSeen: Date, lastIp: String,
   policy: { apps: [entry], folders: [entry], sites: [entry] },
-  inventory: { apps: [{ _id: false, n: String, p: String }], folders: [String] }     // what is installed / stored on the device (reported by the device)
+  inventory: { apps: [{ _id: false, n: String, p: String, i: String }], folders: [String] }   // i = the app's real icon (small PNG, base64)     // what is installed / stored on the device (reported by the device)
 }));
 
 /* ---------- accounts: password hashing + signed tokens (no extra libraries) ---------- */
@@ -55,7 +55,7 @@ async function auth(id, key) {
 /* ---------- live state ---------- */
 const agents = new Map(), viewers = new Map();
 const plain = d => (d.toObject ? d.toObject() : d);
-const policyOf = (d, user) => { const p = plain(d).policy || {}; return { apps: (p.apps || []).map(x => ({ n: x.n, on: x.on })), folders: (p.folders || []).map(x => ({ n: x.n, on: x.on })), sites: (p.sites || []).map(x => ({ n: x.n, on: x.on })), lock: lockOf(user) }; };
+const policyOf = (d, user) => { const p = plain(d).policy || {}, m = a => (a || []).map(x => ({ n: x.n, p: x.p || '', on: x.on })); return { apps: m(p.apps), folders: m(p.folders), sites: m(p.sites), lock: lockOf(user) }; };
 const ownerOf = d => (d.owner ? User.findById(d.owner).lean() : null);
 const pushPolicy = async d => { const a = agents.get(d.devId); if (a) send(a, { t: 'policy', policy: policyOf(d, await ownerOf(d)) }); };
 const pub = d => { const o = plain(d); return { devId: o.devId, name: o.name, type: o.type, online: agents.has(o.devId), lastIp: o.lastIp, lastSeen: o.lastSeen, policy: policyOf(o), access: 'key', nApps: (o.inventory && o.inventory.apps || []).length, nFolders: (o.inventory && o.inventory.folders || []).length }; };
@@ -111,12 +111,12 @@ app.post('/api/auth/google', limit(15), wrap(async (q, s) => {
 
 /* everything the web app needs in ONE request */
 app.get('/api/me', needUser, wrap(async (q, s) => {
-  const [u, ds] = await Promise.all([User.findById(q.uid).lean(), Device.find({ owner: q.uid }).sort({ createdAt: 1 }).select('-keyHash').lean()]);
+  const [u, ds] = await Promise.all([User.findById(q.uid).lean(), Device.find({ owner: q.uid }).sort({ createdAt: 1 }).select('-keyHash -inventory.apps.i').lean()]);
   if (!u) return s.status(401).json({ error: 'Please log in again' });
   s.json({ user: { email: u.email, name: u.name, lock: { mode: (u.lock || {}).mode || 'none', fp: !!(u.lock || {}).fp, set: !!lockOf(u) } }, groups: u.groups || [], devices: ds.map(pub) });
 }));
 app.get('/api/inventory', needUser, wrap(async (q, s) => {
-  const ds = await Device.find({ owner: q.uid }).select('devId inventory').lean(), out = {};
+  const ds = await Device.find({ owner: q.uid }).select('devId inventory.apps.n inventory.apps.p inventory.folders').lean(), out = {};
   ds.forEach(d => { out[d.devId] = d.inventory || { apps: [], folders: [] }; });
   s.json(out);
 }));
@@ -148,12 +148,12 @@ app.delete('/api/devices/:id', needUser, wrap(async (q, s) => {
 }));
 /* lock / unlock ONE item (app, folder or website) on a chosen set of devices, in one request: set = { devId: true|false|null(remove) } */
 app.post('/api/lock', needUser, limit(120), wrap(async (q, s) => {
-  const kind = ['apps', 'folders', 'sites'].includes(q.body.kind) ? q.body.kind : null, n = String(q.body.n || '').trim().slice(0, 200), set = q.body.set || {};
+  const kind = ['apps', 'folders', 'sites'].includes(q.body.kind) ? q.body.kind : null, n = String(q.body.n || '').trim().slice(0, 200), pth = String(q.body.p || '').slice(0, 260), set = q.body.set || {};
   if (!kind || !n) return s.status(400).json({ error: 'Missing item' });
-  const ids = Object.keys(set).slice(0, 100), ds = await Device.find({ owner: q.uid, devId: { $in: ids } });
+  const ids = Object.keys(set).slice(0, 100), ds = await Device.find({ owner: q.uid, devId: { $in: ids } }).select('-inventory.apps.i');
   await Promise.all(ds.map(async d => {
     const list = (d.policy[kind] || []).filter(x => x.n.toLowerCase() !== n.toLowerCase()), v = set[d.devId];
-    if (v !== null) list.push({ n, on: !!v });
+    if (v !== null) list.push({ n, p: pth, on: !!v });
     d.policy[kind] = list; d.markModified('policy'); await d.save(); await pushPolicy(d);
   }));
   s.json({ ok: true, changed: ds.length });
@@ -172,12 +172,35 @@ app.post('/api/devices/check', limit(120), wrap(async (q, s) => {
 app.put('/api/devices/:id/policy', limit(120), wrap(async (q, s) => {
   const d = await auth(q.params.id, q.body.key);
   if (!d) return s.status(401).json({ error: 'Invalid ID or secret key' });
-  const p = q.body.policy || {}, clean = a => (Array.isArray(a) ? a : []).slice(0, 200).map(x => ({ n: String(x && x.n || '').trim().slice(0, 200), on: !!(x && x.on) })).filter(x => x.n);
+  const p = q.body.policy || {}, clean = a => (Array.isArray(a) ? a : []).slice(0, 200).map(x => ({ n: String(x && x.n || '').trim().slice(0, 200), p: String(x && x.p || '').slice(0, 260), on: !!(x && x.on) })).filter(x => x.n);
   d.policy = { apps: clean(p.apps), folders: clean(p.folders), sites: clean(p.sites) };
   await d.save(); await pushPolicy(d);
   s.json({ device: pub(d) });
 }));
 
+
+
+/* ---------- the real apps of one device, in pages (first 8, then more while scrolling) ----------
+   The device sends its installed apps once, with their real icons. They are kept sorted in memory (the "index"),
+   so every page / search answers at once without reading the big database document again. */
+const invCache = new Map();
+const BROWSER = /chrome|edge|firefox|opera|brave|safari|vivaldi|browser|duckduckgo|samsung internet/;
+const keyed = a => a.map(x => ({ n: x.n, p: x.p || '', i: x.i || '', k: x.n.toLowerCase() })).sort((x, y) => (x.k < y.k ? -1 : x.k > y.k ? 1 : 0));
+const appsOf = async devId => {
+  let c = invCache.get(devId);
+  if (!c) { const d = await Device.findOne({ devId }).select('inventory.apps').lean(); c = keyed((d && d.inventory && d.inventory.apps) || []); invCache.set(devId, c); }
+  return c;
+};
+app.get('/api/devices/:id/apps', needUser, limit(400), wrap(async (q, s) => {
+  const d = await Device.findOne({ devId: normId(q.params.id), owner: q.uid }).select('devId policy').lean();
+  if (!d) return s.status(404).json({ error: 'Device not found' });
+  const all = await appsOf(d.devId), term = String(q.query.q || '').trim().toLowerCase().slice(0, 60);
+  const on = new Set(((d.policy || {}).apps || []).filter(x => x.on).map(x => x.n.toLowerCase()));
+  let rows = q.query.kind === 'browsers' ? all.filter(a => BROWSER.test(a.k)) : term ? all.filter(a => a.k.includes(term)) : all;
+  if (q.query.show === 'locked') rows = rows.filter(a => on.has(a.k));
+  const offset = Math.max(0, parseInt(q.query.offset) || 0), lim = Math.min(40, Math.max(1, parseInt(q.query.limit) || 8));
+  s.json({ total: rows.length, next: offset + lim < rows.length ? offset + lim : null, items: rows.slice(offset, offset + lim).map(a => ({ n: a.n, p: a.p, i: a.i, on: on.has(a.k) })) });
+}));
 
 /* ---------- manager tools: browse a device's storage, open a locked item for a while ---------- */
 const fsPend = new Map();
@@ -189,7 +212,7 @@ const ownedOnline = async (q, s) => {
 app.post('/api/devices/:id/fs', needUser, limit(240), wrap(async (q, s) => {
   const a = await ownedOnline(q, s); if (!a) return;
   const rid = rnd(8), dev = normId(q.params.id);
-  fsPend.set(rid, { dev, res: s, t: setTimeout(() => { if (fsPend.delete(rid)) s.status(504).json({ error: 'The device did not answer' }); }, 12000) });
+  fsPend.set(rid, { dev, res: s, t: setTimeout(() => { if (fsPend.delete(rid)) s.status(504).json({ error: 'The device did not answer. Make sure FreeLock is running on it, then try again.' }); }, 12000) });
   send(a, { t: 'fs', rid, path: String(q.body.path || '').slice(0, 500) });
 }));
 app.post('/api/devices/:id/allow', needUser, limit(120), wrap(async (q, s) => {
@@ -241,7 +264,8 @@ app.use('/api', (q, s) => s.status(404).json({ error: 'Not found' }));
    - with the ID only     -> the agent shows a popup, the device owner presses Accept or Deny */
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 * 1024 });
-setInterval(() => wss.clients.forEach(c => c.readyState === 1 && c.ping()), 30000).unref();
+/* a device that went away without saying goodbye (sleep, lost network) must not stay "online": no answer to a ping = connection closed */
+setInterval(() => wss.clients.forEach(c => { if (c.alive === false) return c.terminate(); c.alive = false; if (c.readyState === 1) c.ping(); }), 25000).unref();
 
 const meta = new Map(), pend = new Map();             // meta: dev -> { approve }, pend: rid -> viewer ws
 const granted = dev => [...(viewers.get(dev) || [])].filter(v => v.ok);
@@ -258,7 +282,7 @@ function ask(dev, v) {
 }
 
 wss.on('connection', (ws, req) => {
-  let role, dev; ws.ip = ip(req); ws.ok = false; ws.rid = null;
+  let role, dev; ws.ip = ip(req); ws.ok = false; ws.rid = null; ws.alive = true; ws.on('pong', () => { ws.alive = true; });
   const timer = setTimeout(() => ws.close(), 8000);
   ws.on('message', async (data, bin) => {
     try {
@@ -288,9 +312,10 @@ wss.on('connection', (ws, req) => {
         if (bin) { granted(dev).forEach(v => { if (v.bufferedAmount < 2e6) send(v, data, true); }); return; }
         const m = JSON.parse(data.toString());
         if (m.t === 'inventory') {
-          const apps = (Array.isArray(m.apps) ? m.apps : []).slice(0, 600).map(x => ({ n: String(x.n || '').slice(0, 80), p: String(x.p || '').slice(0, 120) })).filter(x => x.n);
+          const apps = (Array.isArray(m.apps) ? m.apps : []).slice(0, 600).map(x => ({ n: String(x.n || '').slice(0, 80), p: String(x.p || '').slice(0, 260), i: String(x.i || '').slice(0, 12000) })).filter(x => x.n);
           const folders = (Array.isArray(m.folders) ? m.folders : []).slice(0, 300).map(x => String(x).slice(0, 200)).filter(Boolean);
-          await Device.updateOne({ devId: dev }, { $set: { inventory: { apps, folders } } });
+          invCache.set(dev, keyed(apps));
+          await Device.updateOne({ devId: dev }, { $set: { inventory: { apps: keyed(apps).map(({ n, p, i }) => ({ n, p, i })), folders } } });
         }
         else if (m.t === 'fsr') { const p = fsPend.get(m.rid); if (p && p.dev === dev) { clearTimeout(p.t); fsPend.delete(m.rid); p.res.json({ path: m.path || '', items: (m.items || []).slice(0, 500), err: m.err }); } }
         else if (m.t === 'answer') { const v = pend.get(m.rid); if (!v || v.dev !== dev) return; pend.delete(m.rid); v.rid = null; v.ok = !!m.ok; send(v, { t: 'consent', ok: v.ok, why: v.ok ? undefined : 'denied' }); tellAgent(dev); }

@@ -144,7 +144,11 @@ class FreeLockService : Service() {
                 getSystemService(NotificationManager::class.java).cancel(10)
                 sendBroadcast(Intent(ACTION_CANCEL).setPackage(packageName).putExtra("rid", m.optString("rid")))
             }
-            "fs" -> { val rid = m.optString("rid"); val p = m.optString("path"); Thread { runCatching { ws?.send(listDir(rid, p).toString()) } }.start() }
+            "fs" -> { val rid = m.optString("rid"); val p = m.optString("path")
+                Thread {   // always answer, even when the folder cannot be read: silence is what made the website say "did not answer"
+                    val r = try { listDir(rid, p) } catch (e: Throwable) { JSONObject().put("t", "fsr").put("rid", rid).put("path", p).put("items", JSONArray()).put("err", "Cannot open this folder") }
+                    runCatching { ws?.send(r.toString()) }
+                }.start() }
             "allow" -> ControlService.instance?.allow(m.optString("kind"), m.optString("n"), m.optLong("secs"))
             "error" -> { stopped = true; State.update(m.optString("msg", "Error"), 0) }
             else -> ControlService.instance?.handle(m)
@@ -158,8 +162,8 @@ class FreeLockService : Service() {
         val files = dir.listFiles()
         val arr = JSONArray()
         if (files == null) out.put("err", "Cannot open this folder. Turn on Storage access in the FreeLock app on the phone.")
-        else files.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })).take(500)
-            .forEach { arr.put(JSONObject().put("n", it.name).put("d", it.isDirectory).put("s", if (it.isDirectory) 0L else it.length())) }
+        else files.map { it to it.isDirectory }.sortedWith(compareBy({ !it.second }, { it.first.name.lowercase() })).take(500)
+            .forEach { (f, d) -> arr.put(JSONObject().put("n", f.name).put("d", d).put("s", if (d) 0L else f.length())) }
         return out.put("items", arr)
     }
 

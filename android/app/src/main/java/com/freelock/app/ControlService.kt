@@ -121,7 +121,7 @@ class ControlService : AccessibilityService() {
         if (isBrowser && sites.isNotEmpty()) {
             val url = findUrl(root)?.lowercase()
             if (url != null) sites.firstOrNull { url.contains(it.lowercase()) }?.let { s ->
-                if (!isOpen("$pkg|site:$s") && !tempOpen("sites", s)) lockScreen(s, "$pkg|site:$s")
+                if (!isOpen("$pkg|site:$s") && !tempOpen("sites", s)) lockScreen("This website has been closed\n$s", "$pkg|site:$s")
                 return
             }
         }

@@ -68,6 +68,12 @@ What runs by itself after that:
 - The lock list loads the apps once (and every minute), the lock action is **one** request for all chosen devices.
 - Remote screen: frames are only sent when the screen changed, smaller JPEGs (PC 1100 px, phone 1000 px), encoding on a separate thread, gzip on all API answers.
 
+## Apps list (real apps, real icons)
+- The device sends the apps it really has: on the PC the programs and Microsoft Store apps of the Start menu, on the phone every launcher app, each with its own icon. Nothing is typed by hand for apps.
+- The website asks for 8 apps first (grey placeholders while loading) and 20 more each time you scroll to the end; typing in the search box searches all apps on the server. A tick = locked on that device.
+- Websites: the lock sheet shows the browsers installed on each device. On the phone a locked site shows "This website has been closed"; on the PC plain http sites show the same page (https sites just fail to load).
+- A device that disappears without saying goodbye is now marked offline within about 50 s (before, it could stay "online" and the website then said "The device did not answer").
+
 ## Honest limits
 - A person who owns the phone can still turn off Accessibility or uninstall FreeLock. Android only blocks that for company-managed (Device Owner) phones. Tip: use a **6+ digit PIN**, and FreeLock asks for the lock code before logging out of the phone app.
 - iOS does not allow third-party apps to lock other apps or control the device.

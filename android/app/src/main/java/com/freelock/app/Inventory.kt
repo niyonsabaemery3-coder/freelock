@@ -2,7 +2,11 @@ package com.freelock.app
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Environment
+import android.util.Base64
+import java.io.ByteArrayOutputStream
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -15,7 +19,7 @@ object Inventory {
             pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
                 .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
                 .filter { it.first != c.packageName }.distinctBy { it.first }.sortedBy { it.second.lowercase() }.take(500)
-                .forEach { apps.put(JSONObject().put("n", it.second).put("p", it.first)) }
+                .forEach { apps.put(JSONObject().put("n", it.second).put("p", it.first).put("i", icon(pm, it.first))) }
         }
         val folders = JSONArray()
         runCatching {
@@ -24,4 +28,13 @@ object Inventory {
         }
         return JSONObject().put("t", "inventory").put("apps", apps).put("folders", folders)
     }
+
+    /** The app's real icon, exactly as the phone shows it (40 px PNG, base64). Empty if the phone cannot give it. */
+    private fun icon(pm: android.content.pm.PackageManager, pkg: String): String = try {
+        val d = pm.getApplicationIcon(pkg)
+        val bmp = Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp); d.setBounds(0, 0, 40, 40); d.draw(c)
+        val out = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.PNG, 100, out); bmp.recycle()
+        Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    } catch (e: Throwable) { "" }
 }

@@ -1,6 +1,6 @@
 'use client';
-import { useEffect } from 'react';
-import { ChevronDown, X } from 'lucide-react';
+import { useEffect, useRef } from 'react';
+import { Check, ChevronDown, X } from 'lucide-react';
 
 export const inp = 'h-11 w-full rounded-xl border border-line bg-surf px-3 outline-none focus:border-brand';
 export const btn = 'inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-brand px-4 font-semibold text-white disabled:opacity-50';
@@ -39,3 +39,31 @@ export const Select = ({ value, onChange, options, label }) => (
 
 export const Empty = ({ icon: I, text }) => <div className="py-10 text-center text-muted"><I className="mx-auto mb-2 text-brand" size={36} /><b className="text-ink">{text}</b></div>;
 export const Dot = ({ on }) => <span className={`inline-block h-2 w-2 rounded-full ${on ? 'bg-ok' : 'bg-slate-400'}`} />;
+
+export const Checkbox = ({ on }) => (
+  <span aria-hidden className={`grid h-6 w-6 shrink-0 place-items-center rounded-md border-2 transition ${on ? 'border-brand bg-brand text-white' : 'border-line bg-surf'}`}>{on && <Check size={16} strokeWidth={3} />}</span>
+);
+
+/* grey pulsing rows shown while the real rows are on their way */
+export const Skeleton = ({ rows = 8 }) => (
+  <div className={card + ' divide-y divide-line'} aria-busy="true" aria-label="Loading">
+    {Array.from({ length: rows }, (_, i) => (
+      <div key={i} className="flex min-h-14 animate-pulse items-center gap-3 px-3">
+        <span className="h-10 w-10 shrink-0 rounded-xl bg-soft" />
+        <span className="min-w-0 flex-1 space-y-2"><span className="block h-3.5 w-2/5 rounded bg-soft" /><span className="block h-2.5 w-3/5 rounded bg-soft" /></span>
+        <span className="h-6 w-6 shrink-0 rounded-md bg-soft" />
+      </div>))}
+  </div>
+);
+
+/* calls onVisible when it scrolls into view: this is how more rows are shown only when the person scrolls down */
+export function Sentinel({ onVisible, disabled }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || disabled || typeof IntersectionObserver === 'undefined') return;
+    const o = new IntersectionObserver(e => { if (e[0].isIntersecting) onVisible(); }, { rootMargin: '200px' });
+    o.observe(el); return () => o.disconnect();
+  }, [onVisible, disabled]);
+  return <div ref={ref} className="h-1" />;
+}

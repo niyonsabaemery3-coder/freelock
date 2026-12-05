@@ -2,33 +2,36 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, Clock, Folder, Globe, LayoutGrid, Lock, LockOpen, Monitor, Plus, Search, Smartphone, Trash2 } from 'lucide-react';
 import Shell from '../../components/Shell';
+import AppList, { AppIcon } from '../../components/AppList';
 import { Empty, Select, Sheet, btn, btn2, card, inp } from '../../components/ui';
 import { api, useWorkspace } from '../../lib/store';
 
-const TABS = [['apps', 'Apps', LayoutGrid, 'Add an app name, e.g. whatsapp'], ['folders', 'Folders', Folder, 'Add a folder, e.g. Documents'], ['sites', 'Websites', Globe, 'example.com']];
+const TABS = [['apps', 'Apps', LayoutGrid, ''], ['folders', 'Folders', Folder, 'Add a folder, e.g. Documents'], ['sites', 'Websites', Globe, 'example.com']];
 const norm = (tab, v) => { v = v.trim(); return tab === 'sites' ? v.toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').split(/[/?#]/)[0] : v; };
 const lc = x => String(x).toLowerCase();
 
 export default function LockPage() {
   const w = useWorkspace(), { list } = w;
-  const [tab, setTab] = useState('apps'), [flt, setFlt] = useState('all'), [q, setQ] = useState(''), [txt, setTxt] = useState(''), [msg, setMsg] = useState(''), [inv, setInv] = useState({}), [open, setOpen] = useState(null);
+  const [tab, setTab] = useState('apps'), [flt, setFlt] = useState('all'), [q, setQ] = useState(''), [txt, setTxt] = useState(''), [msg, setMsg] = useState(''), [inv, setInv] = useState({}), [open, setOpen] = useState(null), [appDev, setAppDev] = useState(''), [qd, setQd] = useState('');
+  useEffect(() => { const t = setTimeout(() => setQd(q.trim()), 250); return () => clearTimeout(t); }, [q]);     // search the server 1/4 s after the person stops typing
+  const dev = list.find(d => d.devId === appDev) || list.find(d => d.devId === w.sel[0]) || list[0];
   const loadInv = useCallback(() => api('/inventory').then(setInv).catch(() => {}), []);
   useEffect(() => { loadInv(); const t = setInterval(() => { if (!document.hidden) loadInv(); }, 60000); return () => clearInterval(t); }, [loadInv]);
 
   /* one row per app / folder / website seen on ANY device of the account; each row knows which devices have it and where it is locked */
   const items = useMemo(() => {
+    if (tab === 'apps') return [];
     const m = new Map(), touch = (n, p) => { const k = lc(n); if (!m.has(k)) m.set(k, { n, p: p || '', has: new Set(), on: new Set() }); return m.get(k); };
     list.forEach(d => {
       const iv = inv[d.devId] || {};
-      if (tab === 'apps') (iv.apps || []).forEach(a => touch(a.n, a.p).has.add(d.devId));
-      if (tab === 'folders') (iv.folders || []).forEach(f => touch(f).has.add(d.devId));
+            if (tab === 'folders') (iv.folders || []).forEach(f => touch(f).has.add(d.devId));
       ((d.policy || {})[tab] || []).forEach(x => { const e = touch(x.n); e.has.add(d.devId); if (x.on) e.on.add(d.devId); });
     });
     return [...m.values()].sort((a, b) => (b.on.size > 0) - (a.on.size > 0) || a.n.localeCompare(b.n));
   }, [list, inv, tab]);
   const shown = items.filter(i => lc(i.n).includes(lc(q.trim())) && (flt === 'all' || (flt === 'locked' ? i.on.size > 0 : i.on.size === 0)));
 
-  const send = async (item, set) => { setMsg(''); try { await api('/lock', { kind: tab, n: item.n, set }); await w.refresh(); } catch (e) { setMsg(e.message); } };
+  const send = async (item, set) => { setMsg(''); try { await api('/lock', { kind: tab, n: item.n, p: item.p, set }); await w.refresh(); } catch (e) { setMsg(e.message); } };
   const add = () => {
     const n = norm(tab, txt); if (!n) return;
     if (tab === 'sites' && !/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(n)) return setMsg('Enter a valid domain, e.g. example.com');
@@ -40,11 +43,16 @@ export default function LockPage() {
       {!list.length ? <Empty icon={Lock} text="Add a device first (Devices tab)" /> : <>
         <div className="mb-2 flex gap-2">
           <div role="group" aria-label="Lock type" className="flex flex-1 rounded-xl border border-line bg-bg p-0.5">
-            {TABS.map(([id, t, I]) => <button key={id} aria-pressed={tab === id} onClick={() => setTab(id)} className={`flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg text-sm font-semibold ${tab === id ? 'bg-brand text-white' : 'text-muted'}`}><I size={16} className="hidden sm:block" />{t}</button>)}</div>
-          <Select label="Show" value={flt} onChange={setFlt} options={[['all', 'All'], ['locked', 'Locked'], ['unlocked', 'Unlocked']]} />
+            {TABS.map(([id, t, I]) => <button key={id} aria-pressed={tab === id} onClick={() => { setTab(id); if (id === 'apps' && flt === 'unlocked') setFlt('all'); }} className={`flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg text-sm font-semibold ${tab === id ? 'bg-brand text-white' : 'text-muted'}`}><I size={16} className="hidden sm:block" />{t}</button>)}</div>
+          <Select label="Show" value={flt} onChange={setFlt} options={tab === 'apps' ? [['all', 'All'], ['locked', 'Locked']] : [['all', 'All'], ['locked', 'Locked'], ['unlocked', 'Unlocked']]} />
         </div>
         <div className="relative mb-2"><Search size={18} className="absolute left-3 top-3 text-muted" />
           <input className={inp + ' h-10 pl-10'} type="search" placeholder={`Search ${tab}`} aria-label={`Search ${tab}`} value={q} onChange={e => setQ(e.target.value)} /></div>
+        {tab === 'apps' ? <>
+          {list.length > 1 && <div className="mb-2"><Select label="Device" value={dev.devId} onChange={setAppDev} options={list.map(d => [d.devId, d.name + (d.online ? '' : ' (offline)')])} /></div>}
+          <AppList key={dev.devId} dev={dev} q={qd} show={flt === 'locked' ? 'locked' : 'all'} onError={setMsg} onChanged={w.refresh} />
+          <p className="mt-3 px-1 text-xs text-muted">These are the apps installed on the device. Tick an app to lock it: whoever opens it is asked for the lock code you set in Settings. Changes reach online devices instantly.</p>
+        </> : <>
         <form className="mb-3 flex gap-2" onSubmit={e => { e.preventDefault(); add(); }}>
           <input className={inp + ' h-10'} placeholder={TABS.find(t => t[0] === tab)[3]} aria-label="Add to list" value={txt} onChange={e => setTxt(e.target.value)} autoCapitalize="off" />
           <button className={btn + ' h-10 px-3'} disabled={!txt.trim()} aria-label="Add"><Plus size={18} /></button></form>
@@ -55,8 +63,9 @@ export default function LockPage() {
             <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${i.on.size ? 'bg-brand text-white' : 'bg-soft text-brand'}`}>{i.on.size ? <Lock size={18} /> : <LockOpen size={18} />}</span>
             <span className="min-w-0 flex-1"><b className="block truncate font-semibold">{i.n}</b>
               <small className="text-muted">{i.on.size ? `Locked on ${i.on.size} of ${i.has.size} device${i.has.size === 1 ? '' : 's'}` : `On ${i.has.size} device${i.has.size === 1 ? '' : 's'} · not locked`}</small></span>
-          </button>))}</div> : <Empty icon={Search} text={items.length ? 'No results' : tab === 'apps' ? 'Waiting for the devices to send their app list...' : `No ${tab} yet`} />}
-        <p className="mt-3 px-1 text-xs text-muted">People who open a locked app, folder or website are asked for the lock code you set in Settings. Changes reach online devices instantly.</p>
+          </button>))}</div> : <Empty icon={Search} text={items.length ? 'No results' : `No ${tab} yet`} />}
+        <p className="mt-3 px-1 text-xs text-muted">People who open a locked folder or website are asked for the lock code you set in Settings. Changes reach online devices instantly.</p>
+        </>}
       </>}
       {open && <ItemSheet w={w} item={open} tab={tab} onClose={() => setOpen(null)} onSave={send} />}
     </Shell>
@@ -77,7 +86,7 @@ function ItemSheet({ w, item, tab, onClose, onSave }) {
   const remove = async () => { const set = {}; w.list.forEach(d => { set[d.devId] = null; }); await onSave(item, set); onClose(); };
   return (
     <Sheet title={item.n} onClose={onClose}>
-      <p className="mb-2 text-sm text-muted">Choose the devices where <b>{item.n}</b> must be locked.</p>
+      <p className="mb-2 text-sm text-muted">Choose the devices where <b>{item.n}</b> must be locked.{tab === 'sites' && ' Anyone who opens it in a browser sees "This website has been closed".'}</p>
       <div className="mb-3 flex gap-2">
         <button className={btn2 + ' h-9 flex-1 text-sm'} onClick={() => setPick(new Set(cand.map(d => d.devId)))}>All</button>
         <button className={btn2 + ' h-9 flex-1 text-sm'} onClick={() => setPick(new Set())}>None</button></div>
@@ -85,7 +94,7 @@ function ItemSheet({ w, item, tab, onClose, onSave }) {
         {cand.map(d => { const on = pick.has(d.devId); return (
           <button key={d.devId} aria-pressed={on} onClick={() => flip(d.devId)} className="flex min-h-14 w-full items-center gap-3 px-3 text-left">
             <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${on ? 'bg-brand text-white' : 'bg-soft text-brand'}`}>{on ? <Check size={20} /> : d.type === 'phone' ? <Smartphone size={20} /> : <Monitor size={20} />}</span>
-            <span className="min-w-0 flex-1"><b className="block truncate font-semibold">{d.name}</b><small className="text-muted">{d.online ? 'Online' : 'Offline: applies when it connects'}</small></span>
+            <span className="min-w-0 flex-1"><b className="block truncate font-semibold">{d.name}</b><small className="text-muted">{d.online ? 'Online' : 'Offline: applies when it connects'}</small>{tab === 'sites' && <Browsers devId={d.devId} />}</span>
             <Lock size={18} className={on ? 'text-brand' : 'text-muted opacity-40'} /></button>); })}
         {!cand.length && <p className="p-3 text-sm text-muted">No device has this yet.</p>}
       </div>
@@ -102,4 +111,12 @@ function ItemSheet({ w, item, tab, onClose, onSave }) {
       {!item.fresh && <button className={btn2 + ' mt-2 w-full text-danger'} onClick={remove}><Trash2 size={18} />Remove from lock list</button>}
     </Sheet>
   );
+}
+
+/* the browsers installed on a device (with their real icons): a website is reached through them, so this shows where the lock works */
+function Browsers({ devId }) {
+  const [b, setB] = useState([]);
+  useEffect(() => { let on = true; api(`/devices/${devId}/apps?kind=browsers&limit=6`).then(r => on && setB(r.items)).catch(() => {}); return () => { on = false; }; }, [devId]);
+  if (!b.length) return null;
+  return <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">Browsers: {b.map(x => <span key={x.n} className="flex items-center gap-1"><AppIcon app={x} size={16} />{x.n}</span>)}</span>;
 }

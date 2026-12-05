@@ -6,7 +6,7 @@ First start: log in with your FreeLock account (email + password, or Google). Th
  * Locked apps ask for the lock code you set in Settings (PIN or password) before they run.
 Usage:  python agent.py --server https://your-app.onrender.com [--name "Office PC"] [--nogui] [--minimized]
 """
-import argparse, asyncio, hashlib, hmac, io, json, os, queue, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, zlib
+import argparse, asyncio, base64, hashlib, hmac, io, json, os, queue, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, zlib
 
 import mss, psutil, websockets
 from PIL import Image
@@ -74,6 +74,26 @@ def check_code(code):
 
 
 # ---------------------------------------------------------------- locking (apps + websites)
+BLOCK_PAGE = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Closed</title><body style="font:20px system-ui;display:grid;place-items:center;height:100vh;margin:0;background:#0b1220;color:#fff;text-align:center"><div><div style="font-size:54px">&#128274;</div><b>This website has been closed</b><p style="font-size:15px;color:#a3aec6">Locked by FreeLock</p></div>'.encode()
+_blocker = None
+
+
+def start_block_page():
+    """Locked websites point to this computer, where this tiny page says they are closed (plain http sites; https sites just fail to load)."""
+    global _blocker
+    if _blocker: return
+    import http.server
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(h):
+            h.send_response(200); h.send_header('Content-Type', 'text/html; charset=utf-8'); h.send_header('Content-Length', str(len(BLOCK_PAGE))); h.end_headers(); h.wfile.write(BLOCK_PAGE)
+        def log_message(h, *a): pass
+    try:
+        _blocker = http.server.ThreadingHTTPServer(('127.0.0.1', 80), H)
+        threading.Thread(target=_blocker.serve_forever, daemon=True).start()
+    except OSError: pass
+
+
 def apply_sites(sites):
     try:
         txt = open(HOSTS).read(); a = txt.find(BEGIN)
@@ -82,7 +102,7 @@ def apply_sites(sites):
         txt = txt.rstrip() + '\n'
         on = [s['n'] for s in sites if s['on'] and not temp_on('sites', s['n'])]
         if on:
-            txt += BEGIN + '\n' + ''.join('0.0.0.0 %s\n0.0.0.0 www.%s\n' % (d, d) for d in on) + END + '\n'
+            txt += BEGIN + '\n' + ''.join('127.0.0.1 %s\n127.0.0.1 www.%s\n' % (d, d) for d in on) + END + '\n'; start_block_page()
         open(HOSTS, 'w').write(txt)
     except PermissionError:
         print('! Run the agent as Administrator/root to block websites')
@@ -137,6 +157,12 @@ def apply_policy(p):
     print('Lock policy updated: %d apps, %d folders, %d websites%s' % (sum(a['on'] for a in POLICY['apps']), sum(f['on'] for f in POLICY['folders']), sum(x['on'] for x in POLICY['sites']), ', lock code set' if POLICY.get('lock') else ''))
 
 
+def app_proc(a):
+    """What to watch for: the program's file name (e.g. msedge) when the device told us, otherwise the app name."""
+    p = (a.get('p') or '').replace('\\', '/').rsplit('/', 1)[-1]
+    return (p or a['n']).lower().removesuffix('.exe')
+
+
 def procs_named(name):
     for p in psutil.process_iter(['name']):
         if (p.info['name'] or '').lower().removesuffix('.exe') == name: yield p
@@ -149,7 +175,7 @@ async def guard(core):
         sig = tuple(sorted(k for k, v in TEMP.items() if v > time.time()))
         if sig != prev:                       # a manager "open for a while" started or ended: apply websites + folders again
             prev = sig; apply_sites(POLICY['sites']); threading.Thread(target=apply_folders, args=(POLICY['folders'],), daemon=True).start()
-        names = {a['n'].lower().removesuffix('.exe') for a in POLICY['apps'] if a['on'] and not temp_on('apps', a['n'])}
+        shown = {app_proc(a): a['n'] for a in POLICY['apps'] if a['on'] and not temp_on('apps', a['n'])}; names = set(shown)
         running = set()
         for n in names:
             for p in procs_named(n):
@@ -159,7 +185,7 @@ async def guard(core):
                 if POLICY.get('lock') and core.ui.can_prompt:
                     try: p.suspend()
                     except Exception: pass
-                    if n not in asking: asking.add(n); asyncio.create_task(core.ask_code(n, asking))
+                    if n not in asking: asking.add(n); asyncio.create_task(core.ask_code(n, asking, shown[n]))
                 elif n not in asking:
                     try: p.kill()
                     except Exception: pass
@@ -167,16 +193,109 @@ async def guard(core):
         await asyncio.sleep(1.5)
 
 
+APPS_CACHE = os.path.expanduser('~/.freelock-apps.json')
+PS_APPS = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Drawing
+function Icon-B64($bmp) { $o = New-Object Drawing.Bitmap 32, 32; $g = [Drawing.Graphics]::FromImage($o); $g.InterpolationMode = 'HighQualityBicubic'; $g.DrawImage($bmp, 0, 0, 32, 32); $g.Dispose(); $m = New-Object IO.MemoryStream; $o.Save($m, [Drawing.Imaging.ImageFormat]::Png); [Convert]::ToBase64String($m.ToArray()) }
+$out = @{}
+$sh = New-Object -ComObject WScript.Shell
+$roots = @("$env:ProgramData\Microsoft\Windows\Start Menu\Programs", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs")
+foreach ($f in (Get-ChildItem $roots -Recurse -Filter *.lnk)) {
+  $t = $sh.CreateShortcut($f.FullName).TargetPath
+  if ($t -and $t -match '\.exe$' -and (Test-Path $t) -and $f.BaseName -notmatch 'uninstall|readme|help') {
+    $k = $f.BaseName.ToLower()
+    if (-not $out.ContainsKey($k)) { $ic = ''; try { $ic = Icon-B64 ([Drawing.Icon]::ExtractAssociatedIcon($t).ToBitmap()) } catch {}; $out[$k] = @{ n = $f.BaseName; p = $t; i = $ic } }
+  }
+}
+foreach ($a in (Get-StartApps)) {
+  $k = $a.Name.ToLower(); if ($out.ContainsKey($k) -or $a.AppID -notmatch '!') { continue }
+  $fam = $a.AppID.Split('!')[0]; $pkg = Get-AppxPackage | Where-Object { $_.PackageFamilyName -eq $fam } | Select-Object -First 1
+  $exe = ''; $ic = ''
+  if ($pkg) {
+    try {
+      $mf = [xml](Get-Content (Join-Path $pkg.InstallLocation 'AppxManifest.xml'))
+      $ap = @($mf.Package.Applications.Application)[0]; $exe = [string]$ap.Executable
+      $logo = [string]$ap.VisualElements.Square44x44Logo
+      if ($logo) {
+        $dir = Split-Path (Join-Path $pkg.InstallLocation $logo); $base = [IO.Path]::GetFileNameWithoutExtension($logo)
+        $png = Get-ChildItem $dir -Filter "$base*.png" | Where-Object { $_.Name -notmatch 'altform-lightunplated|contrast' } | Sort-Object Length -Descending | Select-Object -First 1
+        if ($png) { $ic = Icon-B64 ([Drawing.Image]::FromFile($png.FullName)) }
+      }
+    } catch {}
+  }
+  $out[$k] = @{ n = $a.Name; p = $exe; i = $ic }
+}
+$out.Values | Sort-Object { $_.n } | ConvertTo-Json -Compress
+"""
+
+
+def windows_apps():
+    """Installed apps of this PC, like the Start menu shows them (classic programs + Microsoft Store apps), each with its real icon."""
+    import tempfile
+    f = os.path.join(tempfile.gettempdir(), 'freelock-apps.ps1')
+    with open(f, 'w', encoding='utf-8-sig') as fh: fh.write(PS_APPS)
+    r = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', f], capture_output=True, timeout=240, creationflags=0x08000000)
+    data = json.loads(r.stdout.decode('utf-8', 'replace') or '[]')
+    return [{'n': a['n'], 'p': a.get('p') or '', 'i': a.get('i') or ''} for a in (data if isinstance(data, list) else [data]) if a.get('n')]
+
+
+def unix_apps():
+    apps = []
+    if sys.platform == 'darwin':
+        for d in ('/Applications', os.path.expanduser('~/Applications')):
+            try: names = os.listdir(d)
+            except OSError: continue
+            for n in names:
+                if not n.endswith('.app'): continue
+                icon = ''
+                try:
+                    import plistlib
+                    pl = plistlib.load(open(os.path.join(d, n, 'Contents', 'Info.plist'), 'rb')); ic = pl.get('CFBundleIconFile', '')
+                    ic = ic if ic.endswith('.icns') else ic + '.icns'
+                    im = Image.open(os.path.join(d, n, 'Contents', 'Resources', ic)); im.thumbnail((32, 32)); b = io.BytesIO(); im.save(b, 'PNG'); icon = base64.b64encode(b.getvalue()).decode()
+                except Exception: pass
+                apps.append({'n': n[:-4], 'p': n[:-4], 'i': icon})
+    else:
+        import configparser, glob
+        for f in glob.glob('/usr/share/applications/*.desktop') + glob.glob(os.path.expanduser('~/.local/share/applications/*.desktop')):
+            try:
+                c = configparser.ConfigParser(interpolation=None, strict=False); c.read(f, encoding='utf-8'); e = c['Desktop Entry']
+                if e.get('NoDisplay', 'false') == 'true' or e.get('Type') != 'Application': continue
+                exe = os.path.basename((e.get('Exec', '').split() or [''])[0]); icon = ''
+                for pat in ('/usr/share/icons/hicolor/48x48/apps/%s.png', '/usr/share/icons/hicolor/32x32/apps/%s.png', '/usr/share/pixmaps/%s.png'):
+                    if os.path.exists(pat % e.get('Icon', '')):
+                        im = Image.open(pat % e.get('Icon', '')); im.thumbnail((32, 32)); b = io.BytesIO(); im.save(b, 'PNG'); icon = base64.b64encode(b.getvalue()).decode(); break
+                apps.append({'n': e['Name'], 'p': exe, 'i': icon})
+            except Exception: pass
+    return apps
+
+
+def load_apps():
+    try:
+        c = json.load(open(APPS_CACHE))
+        if c.get('apps'): return c['apps']
+    except (OSError, ValueError): pass
+    return None
+
+
+def scan_apps():
+    apps = windows_apps() if os.name == 'nt' else unix_apps()
+    seen, out = set(), []
+    for a in sorted(apps, key=lambda x: x['n'].lower()):
+        if a['n'].lower() not in seen: seen.add(a['n'].lower()); out.append(a)
+    out = out[:600]
+    try: json.dump({'apps': out}, open(APPS_CACHE, 'w'))
+    except OSError: pass
+    return out
+
+
 def inventory():
-    skip = {'system', 'registry', 'svchost', 'csrss', 'smss', 'wininit', 'services', 'lsass', 'dwm', 'conhost', 'fontdrvhost', 'memcompression', 'system idle process', 'runtimebroker', 'python', 'pythonw', 'freelock'}
-    apps = set()
-    for p in psutil.process_iter(['name', 'exe']):
-        n = (p.info['name'] or '').removesuffix('.exe')
-        if n and p.info['exe'] and n.lower() not in skip: apps.add(n)
     home = os.path.expanduser('~')
     try: folders = sorted(d for d in os.listdir(home) if not d.startswith('.') and os.path.isdir(os.path.join(home, d)))[:100]
     except OSError: folders = []
-    return {'t': 'inventory', 'apps': [{'n': n, 'p': ''} for n in sorted(apps, key=str.lower)[:300]], 'folders': folders}
+    return {'t': 'inventory', 'apps': scan_apps(), 'folders': folders}
 
 
 # ---------------------------------------------------------------- remote screen + input
@@ -281,9 +400,9 @@ class Core:
         fut = self.pending.pop(name, None)
         if fut and self.loop: self.loop.call_soon_threadsafe(lambda: fut.done() or fut.set_result(bool(ok)))
 
-    async def ask_code(self, name, asking):
-        fut = self.loop.create_future(); self.pending[name] = fut
-        self.ui.emit('unlock', name, POLICY.get('lock') or {})
+    async def ask_code(self, name, asking, label=None):
+        label = label or name; fut = self.loop.create_future(); self.pending[label] = fut
+        self.ui.emit('unlock', label, POLICY.get('lock') or {})
         ok = await fut
         for p in procs_named(name):
             try:
@@ -294,27 +413,49 @@ class Core:
         asking.discard(name)
 
     def do_fs(self, m):
-        path, out = m.get('path') or '', {'t': 'fsr', 'rid': m.get('rid'), 'path': m.get('path') or ''}
+        path, out = m.get('path') or '', {'t': 'fsr', 'rid': m.get('rid'), 'path': m.get('path') or '', 'items': []}
         try:
             if not path:
-                import string
-                roots = [d + ':\\' for d in string.ascii_uppercase if os.path.exists(d + ':\\')] if os.name == 'nt' else [os.path.expanduser('~'), '/']
+                if os.name == 'nt':
+                    import ctypes
+                    mask = ctypes.windll.kernel32.GetLogicalDrives()        # instant: does not wake up network / empty drives (that was making the answer too slow)
+                    roots = [chr(65 + i) + ':\\' for i in range(26) if mask >> i & 1]
+                else: roots = [os.path.expanduser('~'), '/']
                 out['items'] = [{'n': r, 'd': True, 's': 0} for r in roots]
             else:
-                items = []
+                names = []
                 with os.scandir(path) as it:
                     for e in it:
-                        try: d = e.is_dir(); items.append({'n': e.name, 'd': d, 's': 0 if d else e.stat().st_size})
-                        except OSError: items.append({'n': e.name, 'd': False, 's': 0})
-                        if len(items) >= 500: break
-                items.sort(key=lambda x: (not x['d'], x['n'].lower())); out['items'] = items
-        except Exception as e: out['err'] = str(e)[:100]
+                        try: names.append((e.name, e.is_dir(), e))
+                        except OSError: names.append((e.name, False, None))
+                        if len(names) >= 3000: break
+                names.sort(key=lambda x: (not x[1], x[0].lower()))
+                for n, d, e in names[:500]:
+                    s = 0
+                    if not d and e is not None:
+                        try: s = e.stat().st_size
+                        except OSError: pass
+                    out['items'].append({'n': n, 'd': d, 's': s})
+        except Exception as e: out['err'] = str(e)[:100] or 'Cannot open this folder'
         self._send(out)
 
     async def send_inventory(self, ws):
+        """The last scan (cached on disk) goes out at once, so the website shows the apps and icons immediately; then it rescans and only sends again when something changed."""
+        last = None
+        cached = load_apps()
+        if cached:
+            home = os.path.expanduser('~')
+            try: folders = sorted(d for d in os.listdir(home) if not d.startswith('.') and os.path.isdir(os.path.join(home, d)))[:100]
+            except OSError: folders = []
+            await ws.send(json.dumps({'t': 'inventory', 'apps': cached, 'folders': folders}))
+            last = hashlib.md5(json.dumps(cached, sort_keys=True).encode()).hexdigest()
         while True:
-            await ws.send(json.dumps(await asyncio.to_thread(inventory)))
-            await asyncio.sleep(120)
+            try:
+                inv = await asyncio.to_thread(inventory)
+                h = hashlib.md5(json.dumps(inv['apps'], sort_keys=True).encode()).hexdigest()
+                if h != last: await ws.send(json.dumps(inv)); last = h
+            except Exception as e: print('App scan failed:', e)
+            await asyncio.sleep(600)
 
     def answer(self, rid, ok): self._send({'t': 'answer', 'rid': rid, 'ok': bool(ok)})
     def end(self): self._send({'t': 'end'})
