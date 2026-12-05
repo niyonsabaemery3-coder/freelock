@@ -1,0 +1,7 @@
+@tailwind base; @tailwind components; @tailwind utilities;
+:root{--bg:#F7F9FC;--surf:#FFFFFF;--text:#101B33;--muted:#5B6781;--line:#E3E8F1;--soft:#EAF0FE;--ok:#16A36A;--danger:#C73A3A}
+@media (prefers-color-scheme:dark){:root{--bg:#0B1220;--surf:#151F32;--text:#EEF2FA;--muted:#A3AEC6;--line:#26324D;--soft:#1B2A4A;--ok:#34C48A;--danger:#FF7A7A}}
+html{-webkit-text-size-adjust:100%;color-scheme:light dark}
+body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:hidden}
+:focus-visible{outline:3px solid #2563EB;outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

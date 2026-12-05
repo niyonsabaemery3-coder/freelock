@@ -1,0 +1,13 @@
+{
+  "name": "freelock",
+  "version": "1.0.0",
+  "private": true,
+  "description": "FreeLock server: device registry, lock policies and remote-session relay",
+  "scripts": {
+    "build": "npm install --prefix web --include=dev && npm run build --prefix web",
+    "start": "node server/server.js",
+    "dev": "node server/server.js"
+  },
+  "engines": { "node": ">=18" },
+  "dependencies": { "cors": "^2.8.5", "express": "^4.19.2", "mongoose": "^8.5.1", "ws": "^8.18.0" }
+}

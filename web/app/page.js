@@ -1,0 +1,146 @@
+'use client';
+import { useState } from 'react';
+import { Check, ChevronDown, ChevronUp, Copy, KeyRound, Minus, Monitor, Pencil, Plus, Search, Smartphone, Trash2, Users } from 'lucide-react';
+import Shell from '../components/Shell';
+import { Dot, Empty, Select, Sheet, btn, btn2, card, inp } from '../components/ui';
+import { api, uid, useWorkspace } from '../lib/store';
+
+const DevIcon = ({ d, ...p }) => (d.type === 'phone' ? <Smartphone {...p} /> : <Monitor {...p} />);
+
+export default function Devices() {
+  const w = useWorkspace(), { s, set, list, sel } = w;
+  const [q, setQ] = useState(''), [df, setDf] = useState('all'), [open, setOpen] = useState({}), [sheet, setSheet] = useState(null);
+  const ql = q.trim().toLowerCase(), match = d => !ql || d.name.toLowerCase().includes(ql) || d.devId.toLowerCase().includes(ql);
+  const groups = s.groups.map(g => { const ds = g.ids.map(i => list.find(d => d.devId === i)).filter(Boolean), hit = !ql || g.name.toLowerCase().includes(ql); return { g, ds, hit, vis: hit ? ds : ds.filter(match) }; }).filter(x => x.hit || x.vis.length);
+  const devs = list.filter(d => match(d) && (df === 'all' || (df === 'online' ? d.online : d.type === df)));
+  const all = list.length > 0 && sel.length === list.length;
+
+  const Row = ({ d, nested }) => {
+    const on = sel.includes(d.devId);
+    return (
+      <div className={`flex items-center gap-2 px-3 ${nested ? 'min-h-12 pl-6' : 'min-h-14'} ${on ? 'bg-soft/60' : ''}`}>
+        <button onClick={() => w.toggleDev(d.devId)} aria-pressed={on} aria-label={`${on ? 'Deselect' : 'Select'} ${d.name}`} className="flex min-w-0 flex-1 items-center gap-3 py-2 text-left">
+          <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${on ? 'bg-brand text-white' : 'bg-soft text-brand'}`}>{on ? <Check size={20} /> : <DevIcon d={d} size={20} />}</span>
+          <span className="min-w-0"><b className="block truncate font-semibold">{d.name}</b>
+            <small className="flex items-center gap-1.5 text-muted"><Dot on={d.online} />{d.online ? 'Online' : 'Offline'}{d.lastIp ? ` · ${d.lastIp}` : ''}</small></span>
+        </button>
+        {!nested && <button onClick={() => setSheet({ cred: d.devId })} aria-label={`ID and key: ${d.name}`} className="rounded-lg p-2 hover:bg-soft"><KeyRound size={20} /></button>}
+      </div>
+    );
+  };
+
+  return (
+    <Shell title="Devices" err={w.err}>
+      <div className="mb-3 flex gap-2">
+        <div className="relative min-w-0 flex-1"><Search size={18} className="absolute left-3 top-3 text-muted" />
+          <input className={inp + ' h-10 pl-10'} type="search" placeholder="Search devices and groups" aria-label="Search devices and groups" value={q} onChange={e => setQ(e.target.value)} /></div>
+        <Select label="Filter devices" value={df} onChange={setDf} options={[['all', 'All'], ['online', 'Online'], ['phone', 'Phones'], ['desktop', 'Desktops']]} />
+        <button className={btn + ' h-10 px-3'} onClick={() => setSheet('add')}><Plus size={18} />Add</button>
+      </div>
+
+      {!list.length ? <Empty icon={Monitor} text="No devices yet. Tap Add and enter a device ID and key." /> : <>
+        <div className="mb-1.5 flex min-h-9 items-center gap-1 px-1 text-sm text-muted">
+          <span className="flex-1">{sel.length} of {list.length} selected</span>
+          <button className="rounded-lg px-2 py-1.5 font-semibold text-brand hover:bg-soft" onClick={() => w.setSel(all ? [sel[0]] : list.map(d => d.devId))}>{all ? 'Only one' : 'Select all'}</button>
+        </div>
+
+        <div className="mb-1 mt-3 flex min-h-9 items-center justify-between px-1 text-sm font-semibold text-muted">Groups
+          <button className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-brand hover:bg-soft" onClick={() => setSheet({ group: '' })}><Plus size={16} />New group</button></div>
+        {groups.length ? <div className={card + ' divide-y divide-line'}>
+          {groups.map(({ g, ds, hit, vis }) => {
+            const n = ds.filter(d => sel.includes(d.devId)).length, st = !n ? 0 : n === ds.length ? 2 : 1, isOpen = open[g.id] || (!!ql && !hit);
+            return (
+              <div key={g.id}>
+                <div className={`flex min-h-14 items-center gap-2 px-3 ${st ? 'bg-soft/60' : ''}`}>
+                  <button onClick={() => w.toggleGroup(g)} aria-pressed={st === 2 ? true : st === 1 ? 'mixed' : false} aria-label={`Select group ${g.name}`} className="flex min-w-0 flex-1 items-center gap-3 py-2 text-left">
+                    <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${st ? 'bg-brand text-white' : 'bg-soft text-brand'}`}>{st === 2 ? <Check size={20} /> : st === 1 ? <Minus size={20} /> : <Users size={20} />}</span>
+                    <span className="min-w-0"><b className="block truncate font-semibold">{g.name}</b><small className="text-muted">{n}/{ds.length} selected</small></span>
+                  </button>
+                  <button onClick={() => setOpen({ ...open, [g.id]: !open[g.id] })} aria-expanded={!!isOpen} aria-label={`${isOpen ? 'Hide' : 'Show'} devices in ${g.name}`} className="rounded-lg p-2 hover:bg-soft">{isOpen ? <ChevronUp size={20} /> : <ChevronDown size={20} />}</button>
+                </div>
+                {isOpen && <div className="divide-y divide-line border-t border-line bg-bg">
+                  {vis.map(d => <Row key={d.devId} d={d} nested />)}
+                  {hit && <div className="flex gap-2 py-2 pl-6 pr-3">
+                    <button className={btn2 + ' h-9 text-sm'} onClick={() => setSheet({ group: g.id })}><Pencil size={16} />Edit</button>
+                    <button className={btn2 + ' h-9 text-sm'} onClick={() => set(p => ({ ...p, groups: p.groups.filter(x => x.id !== g.id) }))}><Trash2 size={16} />Delete</button></div>}
+                </div>}
+              </div>
+            );
+          })}
+        </div> : <p className="px-1 text-sm text-muted">{s.groups.length ? 'No groups match.' : 'Create a group to manage several devices together.'}</p>}
+
+        <p className="mb-1 mt-4 px-1 text-sm font-semibold text-muted">Devices</p>
+        {devs.length ? <div className={card + ' divide-y divide-line'}>{devs.map(d => <Row key={d.devId} d={d} />)}</div> : <Empty icon={Search} text="No devices found" />}
+      </>}
+
+      {sheet === 'add' && <AddSheet w={w} onClose={() => setSheet(null)} />}
+      {sheet && sheet.group !== undefined && <GroupSheet w={w} id={sheet.group} onClose={() => setSheet(null)} />}
+      {sheet && sheet.cred && <CredSheet w={w} id={sheet.cred} onClose={() => setSheet(null)} />}
+    </Shell>
+  );
+}
+
+function AddSheet({ w, onClose }) {
+  const [id, setId] = useState(''), [key, setKey] = useState(''), [e, setE] = useState(''), [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true); setE('');
+    try {
+      const c = { id: id.trim().toUpperCase(), key: key.replace(/\s/g, '').toUpperCase() };
+      if (!/^FL-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(c.id)) throw new Error('Device ID looks like FL-XXXX-XXXX');
+      if (!(await api('/devices/check', { items: [c] })).devices.length) throw new Error('Wrong ID or secret key');
+      w.set(p => ({ ...p, creds: [...p.creds.filter(x => x.id !== c.id), c], sel: [...new Set([...w.sel, c.id])] })); onClose();
+    } catch (x) { setE(x.message); }
+    setBusy(false);
+  };
+  return (
+    <Sheet title="Add device" onClose={onClose}>
+      <p className="mb-3 text-sm text-muted">On the device you want to manage, run <code className="rounded bg-soft px-1">python agent.py --server {typeof location !== 'undefined' ? location.origin : ''}</code>. It prints its own ID and secret key. Enter them here.</p>
+      <label className="mb-1 block text-sm font-semibold" htmlFor="did">Device ID</label>
+      <input id="did" className={inp + ' mb-3 font-mono uppercase'} placeholder="FL-XXXX-XXXX" autoCapitalize="characters" autoComplete="off" value={id} onChange={e => setId(e.target.value)} />
+      <label className="mb-1 block text-sm font-semibold" htmlFor="dkey">Secret key</label>
+      <input id="dkey" type="password" className={inp + ' mb-3 font-mono uppercase'} placeholder="XXXX-XXXX-XXXX-XXXX" autoComplete="off" value={key} onChange={e => setKey(e.target.value)} onKeyDown={e => e.key === 'Enter' && go()} />
+      {e && <p role="alert" className="mb-3 text-sm text-danger">{e}</p>}
+      <button className={btn + ' w-full'} onClick={go} disabled={busy || !id || !key}><Plus size={18} />{busy ? 'Checking...' : 'Add device'}</button>
+    </Sheet>
+  );
+}
+
+function GroupSheet({ w, id, onClose }) {
+  const g = w.s.groups.find(x => x.id === id), [name, setName] = useState(g ? g.name : ''), [ids, setIds] = useState(new Set(g ? g.ids : w.sel)), [e, setE] = useState(''), [q, setQ] = useState('');
+  const save = () => {
+    const n = name.trim();
+    if (!n) return setE('Give the group a name.'); if (!ids.size) return setE('Select at least one device.');
+    if (w.s.groups.some(x => x.id !== id && x.name.toLowerCase() === n.toLowerCase())) return setE('A group with this name already exists.');
+    w.set(p => ({ ...p, groups: g ? p.groups.map(x => (x.id === id ? { ...x, name: n, ids: [...ids] } : x)) : [...p.groups, { id: uid(), name: n, ids: [...ids] }] })); onClose();
+  };
+  const shown = w.list.filter(d => !q || d.name.toLowerCase().includes(q.toLowerCase()));
+  return (
+    <Sheet title={g ? 'Edit group' : 'New group'} onClose={onClose}>
+      <label className="mb-1 block text-sm font-semibold" htmlFor="gn">Name</label>
+      <input id="gn" className={inp + ' mb-3'} maxLength={20} placeholder="Office" value={name} onChange={e => setName(e.target.value)} />
+      <p className="mb-1 text-sm font-semibold">Devices</p>
+      {w.list.length > 6 && <input type="search" className={inp + ' mb-2 h-10'} placeholder="Search devices" aria-label="Search devices" value={q} onChange={e => setQ(e.target.value)} />}
+      <div className="mb-3 flex flex-wrap gap-2">{shown.map(d => { const on = ids.has(d.devId); return (
+        <button key={d.devId} aria-pressed={on} onClick={() => setIds(p => { const n = new Set(p); on ? n.delete(d.devId) : n.add(d.devId); return n; })}
+          className={`flex h-11 items-center gap-2 rounded-xl border px-3 text-sm font-semibold ${on ? 'border-brand bg-brand text-white' : 'border-line text-muted'}`}><DevIcon d={d} size={18} />{d.name}</button>); })}</div>
+      {e && <p role="alert" className="mb-3 text-sm text-danger">{e}</p>}
+      <button className={btn + ' w-full'} onClick={save}>Save group</button>
+    </Sheet>
+  );
+}
+
+function CredSheet({ w, id, onClose }) {
+  const d = w.list.find(x => x.devId === id), key = w.keyOf(id), [show, setShow] = useState(false), [done, setDone] = useState('');
+  if (!d) return null;
+  const copy = (t, k) => { try { navigator.clipboard.writeText(t); setDone(k); setTimeout(() => setDone(''), 1500); } catch {} };
+  return (
+    <Sheet title={d.name} onClose={onClose}>
+      {[['Device ID', d.devId, 'id'], ['Secret key', show ? key : '••••-••••-••••-••••', 'key']].map(([l, v, k]) => (
+        <div key={k} className="mb-3"><p className="mb-1 text-sm font-semibold">{l}</p>
+          <div className="flex gap-2"><code className="flex h-11 min-w-0 flex-1 items-center truncate rounded-xl border border-line px-3 font-mono">{v}</code>
+            {k === 'key' && <button className={btn2 + ' px-3'} onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>}
+            <button className={btn2 + ' px-3'} aria-label={`Copy ${l}`} onClick={() => copy(k === 'id' ? d.devId : key, k)}>{done === k ? <Check size={18} /> : <Copy size={18} />}</button></div></div>))}
+      <button className={btn2 + ' mt-2 w-full text-danger'} onClick={() => { w.set(p => ({ ...p, creds: p.creds.filter(c => c.id !== id), sel: p.sel.filter(x => x !== id), groups: p.groups.map(g => ({ ...g, ids: g.ids.filter(x => x !== id) })).filter(g => g.ids.length) })); onClose(); }}><Trash2 size={18} />Remove from my list</button>
+    </Sheet>
+  );
+}
