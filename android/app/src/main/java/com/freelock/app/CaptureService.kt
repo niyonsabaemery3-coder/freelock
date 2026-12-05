@@ -81,7 +81,7 @@ class CaptureService : Service() {
         val r = ImageReader.newInstance(w, hh, PixelFormat.RGBA_8888, 2); reader = r
         vd = p.createVirtualDisplay("freelock", w, hh, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, null)
         r.setOnImageAvailableListener({ rd ->
-            val wait = 70 - (SystemClock.uptimeMillis() - lastAt)
+            val wait = 40 - (SystemClock.uptimeMillis() - lastAt)
             if (wait > 0) { if (!scheduled) { scheduled = true; handler.postDelayed({ scheduled = false; grab(rd) }, wait) } } else grab(rd)
         }, handler)
         running = true; pending = false

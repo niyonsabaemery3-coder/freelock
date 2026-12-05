@@ -41,6 +41,7 @@ class FreeLockService : Service() {
     private var ws: WebSocket? = null
     private var stopped = false
     private var prompted = false
+    private var iconsSent = false
     private var tries = 0
     private var wake: PowerManager.WakeLock? = null
     private val handler = Handler(Looper.getMainLooper())
@@ -95,15 +96,30 @@ class FreeLockService : Service() {
         ws = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 tries = 0
-                webSocket.send(JSONObject().put("t", "auth").put("role", "agent").put("id", id).put("key", key).put("approve", Prefs.approve(this@FreeLockService)).toString())
+                webSocket.send(JSONObject().put("t", "auth").put("role", "agent").put("id", id).put("key", key).put("approve", Prefs.approve(this@FreeLockService)).put("v", 4).toString())
                 State.update("Online - ready for connections", 0)
                 hold(false)
-                Thread { runCatching { webSocket.send(Inventory.build(this@FreeLockService).toString()) } }.start()
+                sendInventory(webSocket, false)
             }
             override fun onMessage(webSocket: WebSocket, text: String) { onMsg(text) }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { closed(webSocket) }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { closed(webSocket) }
         })
+    }
+
+    /** App names first (small), then the real icons in pieces. Icons are sent once per start (or when the website asks), not at every reconnect. */
+    private fun sendInventory(w: WebSocket, forceIcons: Boolean) {
+        Thread {
+            try {
+                w.send(Inventory.build(this).toString())
+                if (forceIcons || !iconsSent) {
+                    iconsSent = true
+                    for (b in Inventory.iconBatches(this, 20)) { if (!w.send(b.toString())) break; Thread.sleep(60) }
+                }
+            } catch (e: Throwable) {
+                runCatching { w.send(JSONObject().put("t", "inv_err").put("msg", "The phone could not read its apps. Open the FreeLock app and allow everything it asks for.").toString()) }
+            }
+        }.start()
     }
 
     private fun closed(w: WebSocket) {
@@ -149,6 +165,7 @@ class FreeLockService : Service() {
                     val r = try { listDir(rid, p) } catch (e: Throwable) { JSONObject().put("t", "fsr").put("rid", rid).put("path", p).put("items", JSONArray()).put("err", "Cannot open this folder") }
                     runCatching { ws?.send(r.toString()) }
                 }.start() }
+            "scan" -> ws?.let { sendInventory(it, true) }
             "allow" -> ControlService.instance?.allow(m.optString("kind"), m.optString("n"), m.optLong("secs"))
             "error" -> { stopped = true; State.update(m.optString("msg", "Error"), 0) }
             else -> ControlService.instance?.handle(m)
@@ -185,7 +202,7 @@ class FreeLockService : Service() {
     }
     fun end() { ws?.send(JSONObject().put("t", "end").toString()); stopCapture() }
     fun setApprove(on: Boolean) { Prefs.setApprove(this, on); ws?.send(JSONObject().put("t", "cfg").put("approve", on).toString()) }
-    fun sendFrame(b: ByteArray) { val w = ws ?: return; if (w.queueSize() < 1_000_000) w.send(b.toByteString(0, b.size)) }
+    fun sendFrame(b: ByteArray) { val w = ws ?: return; if (w.queueSize() < 250_000) w.send(b.toByteString(0, b.size)) }
 
     override fun onTaskRemoved(rootIntent: Intent?) { Watchdog.schedule(this, 2_000L); super.onTaskRemoved(rootIntent) }
 

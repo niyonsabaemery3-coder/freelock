@@ -74,6 +74,9 @@ What runs by itself after that:
 - Websites: the lock sheet shows the browsers installed on each device. On the phone a locked site shows "This website has been closed"; on the PC plain http sites show the same page (https sites just fail to load).
 - A device that disappears without saying goodbye is now marked offline within about 50 s (before, it could stay "online" and the website then said "The device did not answer").
 
+## When something does not show up
+The website now says what to do for each problem: device offline (open FreeLock on it, check internet), old FreeLock version (install the new one from `/download`), the device could not read its apps (reason shown + Scan again), or the device did not answer (steps + Try again). Apps go out in small pieces (names first, then icons 20 at a time), so a slow upload cannot cut the connection.
+
 ## Honest limits
 - A person who owns the phone can still turn off Accessibility or uninstall FreeLock. Android only blocks that for company-managed (Device Owner) phones. Tip: use a **6+ digit PIN**, and FreeLock asks for the lock code before logging out of the phone app.
 - iOS does not allow third-party apps to lock other apps or control the device.

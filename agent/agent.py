@@ -196,7 +196,6 @@ async def guard(core):
 APPS_CACHE = os.path.expanduser('~/.freelock-apps.json')
 PS_APPS = r"""
 $ErrorActionPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Drawing
 function Icon-B64($bmp) { $o = New-Object Drawing.Bitmap 32, 32; $g = [Drawing.Graphics]::FromImage($o); $g.InterpolationMode = 'HighQualityBicubic'; $g.DrawImage($bmp, 0, 0, 32, 32); $g.Dispose(); $m = New-Object IO.MemoryStream; $o.Save($m, [Drawing.Imaging.ImageFormat]::Png); [Convert]::ToBase64String($m.ToArray()) }
 $out = @{}
@@ -206,19 +205,20 @@ foreach ($f in (Get-ChildItem $roots -Recurse -Filter *.lnk)) {
   $t = $sh.CreateShortcut($f.FullName).TargetPath
   if ($t -and $t -match '\.exe$' -and (Test-Path $t) -and $f.BaseName -notmatch 'uninstall|readme|help') {
     $k = $f.BaseName.ToLower()
-    if (-not $out.ContainsKey($k)) { $ic = ''; try { $ic = Icon-B64 ([Drawing.Icon]::ExtractAssociatedIcon($t).ToBitmap()) } catch {}; $out[$k] = @{ n = $f.BaseName; p = $t; i = $ic } }
+    if (-not $out.ContainsKey($k)) { $ic = ''; if ($env:FL_ICONS -eq '1') { try { $ic = Icon-B64 ([Drawing.Icon]::ExtractAssociatedIcon($t).ToBitmap()) } catch {} }; $out[$k] = @{ n = $f.BaseName; p = $t; i = $ic } }
   }
 }
+$pkgs = @{}; foreach ($pk in (Get-AppxPackage)) { $pkgs[$pk.PackageFamilyName] = $pk }      # asked once (asking for every app was what made the scan so slow)
 foreach ($a in (Get-StartApps)) {
   $k = $a.Name.ToLower(); if ($out.ContainsKey($k) -or $a.AppID -notmatch '!') { continue }
-  $fam = $a.AppID.Split('!')[0]; $pkg = Get-AppxPackage | Where-Object { $_.PackageFamilyName -eq $fam } | Select-Object -First 1
+  $fam = $a.AppID.Split('!')[0]; $pkg = $pkgs[$fam]
   $exe = ''; $ic = ''
   if ($pkg) {
     try {
       $mf = [xml](Get-Content (Join-Path $pkg.InstallLocation 'AppxManifest.xml'))
       $ap = @($mf.Package.Applications.Application)[0]; $exe = [string]$ap.Executable
       $logo = [string]$ap.VisualElements.Square44x44Logo
-      if ($logo) {
+      if ($logo -and $env:FL_ICONS -eq '1') {
         $dir = Split-Path (Join-Path $pkg.InstallLocation $logo); $base = [IO.Path]::GetFileNameWithoutExtension($logo)
         $png = Get-ChildItem $dir -Filter "$base*.png" | Where-Object { $_.Name -notmatch 'altform-lightunplated|contrast' } | Sort-Object Length -Descending | Select-Object -First 1
         if ($png) { $ic = Icon-B64 ([Drawing.Image]::FromFile($png.FullName)) }
@@ -227,18 +227,43 @@ foreach ($a in (Get-StartApps)) {
   }
   $out[$k] = @{ n = $a.Name; p = $exe; i = $ic }
 }
-$out.Values | Sort-Object { $_.n } | ConvertTo-Json -Compress
+$json = @($out.Values | Sort-Object { $_.n }) | ConvertTo-Json -Compress -Depth 3
+if (-not $json) { $json = '[]' }
+[IO.File]::WriteAllText($env:FL_OUT, $json, (New-Object Text.UTF8Encoding($false)))
 """
 
 
-def windows_apps():
+def windows_apps(icons):
     """Installed apps of this PC, like the Start menu shows them (classic programs + Microsoft Store apps), each with its real icon."""
     import tempfile
     f = os.path.join(tempfile.gettempdir(), 'freelock-apps.ps1')
     with open(f, 'w', encoding='utf-8-sig') as fh: fh.write(PS_APPS)
-    r = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', f], capture_output=True, timeout=240, creationflags=0x08000000)
-    data = json.loads(r.stdout.decode('utf-8', 'replace') or '[]')
-    return [{'n': a['n'], 'p': a.get('p') or '', 'i': a.get('i') or ''} for a in (data if isinstance(data, list) else [data]) if a.get('n')]
+    outf = os.path.join(tempfile.gettempdir(), 'freelock-apps.json')
+    try: os.remove(outf)
+    except OSError: pass
+    r = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', f], capture_output=True, timeout=300, creationflags=0x08000000, env=dict(os.environ, FL_ICONS='1' if icons else '0', FL_OUT=outf))
+    if not os.path.exists(outf): raise RuntimeError('PowerShell did not give the app list (%s)' % (r.stderr.decode('utf-8', 'replace').strip()[:120] or 'exit code %s' % r.returncode))
+    data = json.load(open(outf, encoding='utf-8-sig')) or []
+    return [{'n': a['n'], 'p': a.get('p') or '', 'i': a.get('i') or ''} for a in (data if isinstance(data, list) else [data]) if a and a.get('n')]
+
+
+def proc_apps():
+    """Fallback when the Start menu cannot be read: the programs that are running now (no icons)."""
+    skip = {'system', 'registry', 'svchost', 'csrss', 'smss', 'wininit', 'services', 'lsass', 'dwm', 'conhost', 'fontdrvhost', 'memcompression', 'system idle process', 'runtimebroker', 'python', 'pythonw', 'freelock'}
+    apps = {}
+    for p in psutil.process_iter(['name', 'exe']):
+        n = (p.info['name'] or '').removesuffix('.exe')
+        if n and p.info['exe'] and n.lower() not in skip: apps[n.lower()] = {'n': n, 'p': p.info['exe'], 'i': ''}
+    return list(apps.values())
+
+
+def friendly(e):
+    """A short sentence that tells the person what to do."""
+    t = str(e)
+    if isinstance(e, subprocess.TimeoutExpired): return 'Reading the apps took too long. Close heavy programs, then press Scan again on the website.'
+    if isinstance(e, FileNotFoundError) and 'powershell' in t.lower(): return 'PowerShell was not found on this PC. Install/repair Windows PowerShell, then restart FreeLock.'
+    if isinstance(e, PermissionError): return 'Windows refused access. Close FreeLock and open it again with "Run as administrator".'
+    return (t or e.__class__.__name__)[:160]
 
 
 def unix_apps():
@@ -280,45 +305,77 @@ def load_apps():
     return None
 
 
-def scan_apps():
-    apps = windows_apps() if os.name == 'nt' else unix_apps()
+WARN = ['']
+
+
+def scan_apps(icons=True, known=None):
+    WARN[0] = ''
+    try: apps = windows_apps(icons) if os.name == 'nt' else unix_apps()
+    except Exception as e:
+        WARN[0] = 'Could not read the installed apps (%s). Showing the running programs instead.' % friendly(e); apps = []
+    if not apps:
+        if not WARN[0]: WARN[0] = 'No installed apps were found. Showing the running programs instead.'
+        apps = proc_apps()
+    have = {a['n'].lower(): a.get('i', '') for a in (known or [])}
     seen, out = set(), []
     for a in sorted(apps, key=lambda x: x['n'].lower()):
-        if a['n'].lower() not in seen: seen.add(a['n'].lower()); out.append(a)
+        if a['n'].lower() not in seen:
+            seen.add(a['n'].lower()); a['i'] = a.get('i') or have.get(a['n'].lower(), ''); out.append(a)
     out = out[:600]
     try: json.dump({'apps': out}, open(APPS_CACHE, 'w'))
     except OSError: pass
     return out
 
 
-def inventory():
+def inventory(icons=True, known=None):
     home = os.path.expanduser('~')
     try: folders = sorted(d for d in os.listdir(home) if not d.startswith('.') and os.path.isdir(os.path.join(home, d)))[:100]
     except OSError: folders = []
-    return {'t': 'inventory', 'apps': scan_apps(), 'folders': folders}
+    return {'t': 'inventory', 'apps': scan_apps(icons, known), 'folders': folders}
 
 
 # ---------------------------------------------------------------- remote screen + input
-def grab_jpeg(sc, mon):
+LEVELS = [(1280, 55), (1100, 50), (900, 45), (720, 40), (560, 35)]     # (largest side, JPEG quality): the stream steps down when the network is slow and up again when it is fast
+
+
+def grab_jpeg(sc, mon, size=1100, quality=50):
     shot = sc.grab(mon)
     crc = zlib.adler32(shot.raw)
     im = Image.frombytes('RGB', shot.size, shot.bgra, 'raw', 'BGRX')
-    im.thumbnail((1100, 1100), Image.BILINEAR)
-    buf = io.BytesIO(); im.save(buf, 'JPEG', quality=50)
+    k = max(im.size) / size
+    if k > 1: im = im.resize((int(im.width / k), int(im.height / k)), Image.BILINEAR, reducing_gap=2.0)
+    buf = io.BytesIO(); im.save(buf, 'JPEG', quality=quality)
     return crc, buf.getvalue()
 
 
+def on_ack(st):
+    """The viewer drew a frame: that tells how long a frame takes to arrive, and the quality follows it."""
+    st['inflight'] = max(0, st.get('inflight', 0) - 1)
+    t = st.get('times') or []
+    if not t: return
+    rtt = time.time() - t.pop(0)
+    if rtt > 0.25: st['lvl'] = min(len(LEVELS) - 1, st.get('lvl', 1) + 1); st['good'] = 0
+    elif rtt < 0.09:
+        st['good'] = st.get('good', 0) + 1
+        if st['good'] >= 30: st['lvl'] = max(0, st.get('lvl', 1) - 1); st['good'] = 0
+
+
 async def stream(ws, st, mon):
+    """Real-time pacing, like a video call: at most 2 frames travel at a time, so the picture is never old. The viewer says 'ack' for each frame it draws."""
     last, sent = None, 0
     with mss.mss() as sc:
         while True:
-            if st['n'] > 0:
-                crc, jpg = await asyncio.to_thread(grab_jpeg, sc, mon)
-                if crc != last or time.time() - sent > 1:    # screen did not change: send nothing (fast + saves data)
-                    await ws.send(jpg); last, sent = crc, time.time()
-                await asyncio.sleep(0.06)
-            else:
-                last = None; await asyncio.sleep(0.3)
+            if st['n'] <= 0:
+                last = None; st['inflight'] = 0; st['times'] = []; await asyncio.sleep(0.3); continue
+            if st.get('inflight', 0) >= 2:
+                if time.time() - sent > 2: st['inflight'] = 0; st['times'] = []      # acknowledgements got lost: start again
+                await asyncio.sleep(0.008); continue
+            t0 = time.time(); size, q = LEVELS[st.get('lvl', 1)]
+            crc, jpg = await asyncio.to_thread(grab_jpeg, sc, mon, size, q)
+            if crc != last or time.time() - sent > 1:        # screen did not change: send nothing (fast + saves data)
+                await ws.send(jpg); last, sent = crc, time.time()
+                st['inflight'] = st.get('inflight', 0) + 1; st.setdefault('times', []).append(sent)
+            await asyncio.sleep(max(0.004, 1 / 30 - (time.time() - t0)))
 
 
 def handle(m, mon):
@@ -347,7 +404,7 @@ class Core:
         self.server, self.name, self.ui = server, name, ui
         self.cfg = load_cfg()
         if self.cfg and self.cfg.get('server') != server: self.cfg = None   # another server -> new identity
-        self.loop = None; self.ws = None; self.st = {'n': 0}; self.ready = threading.Event(); self.pending = {}
+        self.loop = None; self.ws = None; self.scan_evt = None; self.force = False; self.st = {'n': 0}; self.ready = threading.Event(); self.pending = {}
 
     def start(self):
         threading.Thread(target=lambda: asyncio.run(self.main()), daemon=True).start()
@@ -436,26 +493,52 @@ class Core:
                         try: s = e.stat().st_size
                         except OSError: pass
                     out['items'].append({'n': n, 'd': d, 's': s})
-        except Exception as e: out['err'] = str(e)[:100] or 'Cannot open this folder'
+        except PermissionError: out['err'] = 'This computer does not allow FreeLock to open this folder. Close FreeLock and open it with "Run as administrator", or choose another folder.'
+        except FileNotFoundError: out['err'] = 'This folder no longer exists. Go back and choose another one.'
+        except NotADirectoryError: out['err'] = 'This is a file, not a folder.'
+        except Exception as e: out['err'] = ('Cannot open this folder (%s).' % str(e)[:80])
         self._send(out)
 
     async def send_inventory(self, ws):
-        """The last scan (cached on disk) goes out at once, so the website shows the apps and icons immediately; then it rescans and only sends again when something changed."""
-        last = None
-        cached = load_apps()
-        if cached:
+        """Apps go out in small pieces so a slow upload never chokes the connection: 1) the names (small, the website shows them at once),
+        2) the real icons, 20 at a time. A problem is reported to the website, which then tells the person what to do."""
+        self.scan_evt = asyncio.Event(); self.force = False
+        known = load_apps() or []; sent = {a['n']: a.get('i', '') for a in known}; last = [None]
+
+        def folders():
             home = os.path.expanduser('~')
-            try: folders = sorted(d for d in os.listdir(home) if not d.startswith('.') and os.path.isdir(os.path.join(home, d)))[:100]
-            except OSError: folders = []
-            await ws.send(json.dumps({'t': 'inventory', 'apps': cached, 'folders': folders}))
-            last = hashlib.md5(json.dumps(cached, sort_keys=True).encode()).hexdigest()
+            try: return sorted(d for d in os.listdir(home) if not d.startswith('.') and os.path.isdir(os.path.join(home, d)))[:100]
+            except OSError: return []
+
+        async def push(apps, force):
+            h = hashlib.md5(json.dumps([[a['n'], a['p']] for a in apps]).encode()).hexdigest()
+            if force or h != last[0]:
+                await ws.send(json.dumps({'t': 'inventory', 'apps': [{'n': a['n'], 'p': a['p']} for a in apps], 'folders': folders()})); last[0] = h
+            batch = []
+            for a in apps:
+                ic = a.get('i') or ''
+                if ic and (force or sent.get(a['n']) != ic): batch.append({'n': a['n'], 'i': ic}); sent[a['n']] = ic
+                if len(batch) >= 20: await ws.send(json.dumps({'t': 'icons', 'items': batch})); batch = []; await asyncio.sleep(0.05)
+            if batch: await ws.send(json.dumps({'t': 'icons', 'items': batch}))
+
+        if known: await push(known, False)
         while True:
+            force, self.force = self.force, False
+            ok = True
             try:
-                inv = await asyncio.to_thread(inventory)
-                h = hashlib.md5(json.dumps(inv['apps'], sort_keys=True).encode()).hexdigest()
-                if h != last: await ws.send(json.dumps(inv)); last = h
-            except Exception as e: print('App scan failed:', e)
-            await asyncio.sleep(600)
+                if force and known: await push(known, True)
+                for icons in ((False, True) if os.name == 'nt' else (True,)):       # 1st pass: names only (seconds), 2nd pass: with the real icons
+                    known = await asyncio.to_thread(scan_apps, icons, known)
+                    await push(known, False)
+                if WARN[0]: ok = False; await ws.send(json.dumps({'t': 'inv_err', 'msg': WARN[0]}))
+            except Exception as e:
+                if isinstance(e, websockets.WebSocketException): raise
+                ok = False; print('App scan failed:', e)
+                try: await ws.send(json.dumps({'t': 'inv_err', 'msg': friendly(e)}))
+                except Exception: raise
+            try: await asyncio.wait_for(self.scan_evt.wait(), 600 if ok else 90)       # a failed scan is tried again after 90 s
+            except asyncio.TimeoutError: pass
+            self.scan_evt.clear()
 
     def answer(self, rid, ok): self._send({'t': 'answer', 'rid': rid, 'ok': bool(ok)})
     def end(self): self._send({'t': 'end'})
@@ -474,13 +557,13 @@ class Core:
         asyncio.create_task(guard(self))
         url = self.server.replace('http', 'ws', 1) + '/ws'
         while True:
-            self.st = st = {'n': 0}
+            self.st = st = {'n': 0, 'inflight': 0, 'times': [], 'lvl': 1, 'good': 0}
             try:
                 with mss.mss() as s0: mon = dict(s0.monitors[1])
                 self.ui.emit('state', 'connecting', 'Connecting...', 0, [])
-                async with websockets.connect(url, max_size=None, ping_interval=20) as ws:
+                async with websockets.connect(url, max_size=None, ping_interval=20, ping_timeout=60) as ws:
                     self.ws = ws
-                    await ws.send(json.dumps({'t': 'auth', 'role': 'agent', 'id': self.cfg['devId'], 'key': self.cfg['key'], 'approve': bool(self.cfg.get('approve'))}))
+                    await ws.send(json.dumps({'t': 'auth', 'role': 'agent', 'id': self.cfg['devId'], 'key': self.cfg['key'], 'approve': bool(self.cfg.get('approve')), 'v': 4}))
                     self.ui.emit('state', 'online', 'Online - ready for connections', 0, [])
                     task = asyncio.create_task(stream(ws, st, mon)); inv = asyncio.create_task(self.send_inventory(ws))
                     try:
@@ -488,8 +571,12 @@ class Core:
                             if isinstance(raw, bytes): continue
                             m = json.loads(raw); t = m.get('t')
                             if t == 'policy': apply_policy(m['policy'])
+                            elif t == 'ack': on_ack(st)
+                            elif t == 'scan':
+                                self.force = bool(m.get('icons'))
+                                if self.scan_evt: self.scan_evt.set()
                             elif t == 'viewers':
-                                st['n'] = m['n']
+                                st['n'] = m['n']; st['inflight'] = 0; st['times'] = []
                                 self.ui.emit('state', 'busy' if m['n'] else 'online', ('Connected: %s' % ', '.join(m.get('ips') or ['someone'])) if m['n'] else 'Online - ready for connections', m['n'], m.get('ips') or [])
                             elif t == 'allow': TEMP[(m['kind'], str(m['n']).lower())] = time.time() + int(m['secs'])
                             elif t == 'fs': threading.Thread(target=self.do_fs, args=(m,), daemon=True).start()

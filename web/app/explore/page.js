@@ -59,7 +59,9 @@ export default function Explore() {
                 <span className="min-w-0"><b className="block truncate font-medium">{f.n}</b>{!f.d && <small className="text-muted">{size(f.s)}</small>}</span></button>
               {f.d && <LockBtns kind="folders" n={join(path === '' && dev.type !== 'phone' ? '' : path, f.n)} />}
             </div>))}</div><Sentinel onVisible={more} disabled={shown >= items.length} />{shown < items.length && <div className="mt-2"><Skeleton rows={2} /></div>}</> : <Empty icon={FolderOpen} text={err ? 'Could not open this folder' : 'Empty folder'} />}
-          {err && !busy && <button className={btn2 + ' mt-2 w-full'} onClick={() => load(path)}>Try again</button>}
+          {err && !busy && <>
+            <button className={btn2 + ' mt-2 w-full'} onClick={() => load(path)}>Try again</button>
+            <ol className="mt-2 list-decimal space-y-1 pl-7 text-xs text-muted"><li>Open FreeLock on {dev.name} and check that it has internet.</li><li>{dev.type === 'phone' ? 'On the phone, turn on "Storage access" for FreeLock and keep it allowed to run in the background.' : 'On the PC, if a folder is refused, close FreeLock and open it with "Run as administrator".'}</li><li>Press Try again. If it still fails, close FreeLock on the device, open it again and wait a minute.</li></ol></>}
         </> : <Empty icon={dev.type === 'phone' ? Smartphone : Monitor} text="This device is offline. Storage can be browsed when it is online." />)}
 
         {tab === 'apps' && <>

@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Circle, Keyboard, Maximize2, Monitor, MonitorPlay, Smartphone, Square, SquareStack } from 'lucide-react';
+import { ArrowLeft, Circle, Keyboard, Maximize2, Monitor, MonitorPlay, Smartphone, Square, SquareStack, Video } from 'lucide-react';
 import Shell from '../../components/Shell';
 import { Dot, Empty, btn, btn2, card } from '../../components/ui';
 import { getToken, useWorkspace, wsUrl } from '../../lib/store';
@@ -12,16 +12,51 @@ const MSG = {
 
 export default function Remote() {
   const w = useWorkspace(), [id, setId] = useState(null), [st, setSt] = useState('idle');
-  const cv = useRef(null), box = useRef(null), ws = useRef(null), kb = useRef(null), last = useRef(0);
-  const stop = useCallback(() => { const s = ws.current; ws.current = null; if (s) s.close(); setSt('idle'); }, []);
+  const cv = useRef(null), box = useRef(null), ws = useRef(null), kb = useRef(null), last = useRef(0), frame = useRef({ busy: false, next: null });
+  const [rec, setRec] = useState(false), [secs, setSecs] = useState(0), recorder = useRef(null), chunks = useRef([]), tick = useRef(null), recName = useRef('screen');
+
+  /* ---- screen recording: what is on the canvas is saved as a video file in this browser ---- */
+  const stopRec = useCallback(() => { const r = recorder.current; recorder.current = null; clearInterval(tick.current); setRec(false); if (r && r.state !== 'inactive') r.stop(); }, []);
+  const startRec = () => {
+    const c = cv.current; if (!c || !c.captureStream || typeof MediaRecorder === 'undefined') return;
+    const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+    const r = new MediaRecorder(c.captureStream(30), { mimeType: mime, videoBitsPerSecond: 2500000 }); chunks.current = [];
+    r.ondataavailable = e => { if (e.data.size) chunks.current.push(e.data); };
+    r.onstop = () => {
+      const url = URL.createObjectURL(new Blob(chunks.current, { type: 'video/webm' })), a = document.createElement('a');
+      a.href = url; a.download = `freelock-${recName.current}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.webm`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 10000); chunks.current = [];
+    };
+    r.start(1000); recorder.current = r; setRec(true); setSecs(0); tick.current = setInterval(() => setSecs(s => s + 1), 1000);
+  };
+
+  const stop = useCallback(() => { stopRec(); const s = ws.current; ws.current = null; if (s) s.close(); setSt('idle'); }, [stopRec]);
   useEffect(() => stop, [stop]);
 
   const connect = dId => {
         stop(); setId(dId); setSt('connecting');
-    const sock = new WebSocket(wsUrl()); ws.current = sock;
+    const sock = new WebSocket(wsUrl()); ws.current = sock; frame.current = { busy: false, next: null };
     sock.onopen = () => sock.send(JSON.stringify({ t: 'auth', role: 'view', id: dId, token: getToken() }));
-    sock.onmessage = async e => {
-      if (typeof e.data === 'string') {
+    /* Only the NEWEST picture is drawn: if frames arrive faster than they can be shown, the old ones are skipped (still acknowledged), so the screen is never behind. */
+    const draw = async () => {
+      const f = frame.current; if (f.busy) return; f.busy = true;
+      while (f.next && ws.current === sock) {
+        const blob = f.next; f.next = null;
+        try {
+          const bmp = await createImageBitmap(blob), c = cv.current;
+          if (c) {
+            const same = c.width === bmp.width && c.height === bmp.height, ratio = Math.abs(c.width / c.height - bmp.width / bmp.height) < 0.02;
+            if (!same && !(rec_.current && ratio)) { c.width = bmp.width; c.height = bmp.height; }   // while recording only a real change of shape resizes (the video keeps its size)
+            c.getContext('2d', { alpha: false }).drawImage(bmp, 0, 0, c.width, c.height); setSt(s => (s === 'live' ? s : 'live'));
+          }
+          bmp.close();
+        } catch {}
+        if (sock.readyState === 1) sock.send('{"t":"ack"}');
+      }
+      f.busy = false;
+    };
+    sock.onmessage = e => {
+      if (typeof e.data !== 'string') { const f = frame.current; if (f.next && sock.readyState === 1) sock.send('{"t":"ack"}'); f.next = e.data; draw(); return; }
+      {
         const m = JSON.parse(e.data);
         if (m.t === 'ready' || m.t === 'agent') setSt(m.online ? 'connecting' : 'offline');
         else if (m.t === 'waiting') setSt('waiting');
@@ -29,18 +64,14 @@ export default function Remote() {
         else if (m.t === 'error') setSt('error');
         return;
       }
-      try {
-        const bmp = await createImageBitmap(e.data), c = cv.current; if (!c) return;
-        if (c.width !== bmp.width || c.height !== bmp.height) { c.width = bmp.width; c.height = bmp.height; }
-        c.getContext('2d').drawImage(bmp, 0, 0); bmp.close(); setSt(s => (s === 'live' ? s : 'live'));
-      } catch {}
     };
     sock.onclose = () => { if (ws.current === sock) { ws.current = null; setSt(s => (s === 'error' || s === 'denied' ? s : 'idle')); } };
   };
 
   const send = m => { const s = ws.current; if (s && s.readyState === 1) s.send(JSON.stringify(m)); };
   const pos = e => { const r = cv.current.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }; };
-  const live = st === 'live', dev = w.list.find(d => d.devId === id);
+  const live = st === 'live', dev = w.list.find(d => d.devId === id), rec_ = useRef(false);
+  rec_.current = rec; recName.current = (dev && dev.name || 'screen').replace(/[^\w-]+/g, '_');
 
   const keyEv = (e, down) => { if (!live) return; e.preventDefault(); send({ t: 'key', k: e.key, down }); };
   return (
@@ -58,9 +89,12 @@ export default function Remote() {
 
         {MSG[st] && <p role="status" className="mb-3 rounded-xl bg-soft px-3 py-2 text-sm">{MSG[st]}</p>}
 
-        <div ref={box} className={live ? 'rounded-2xl border border-line bg-black p-1' : 'hidden'}>
+        <div ref={box} className={live ? 'relative rounded-2xl border border-line bg-black p-1' : 'hidden'}>
+          {live && typeof MediaRecorder !== 'undefined' && <div className="absolute right-3 top-3 z-10 flex items-center gap-2 rounded-full bg-black/60 py-1 pl-3 pr-1 text-white">
+            {rec && <span role="status" className="flex items-center gap-1.5 text-xs font-semibold tabular-nums"><span className="h-2 w-2 animate-pulse rounded-full bg-red-500" />{String(Math.floor(secs / 60)).padStart(2, '0')}:{String(secs % 60).padStart(2, '0')}</span>}
+            <button onClick={rec ? stopRec : startRec} aria-label={rec ? 'Stop recording and save' : 'Record this screen'} title={rec ? 'Stop and save the video' : 'Record this screen'} className="grid h-8 w-8 place-items-center rounded-full hover:bg-white/20">{rec ? <Square size={16} className="fill-red-500 text-red-500" /> : <Video size={18} />}</button></div>}
           <canvas ref={cv} tabIndex={0} aria-label={`Remote screen of ${dev ? dev.name : 'device'}`} className="mx-auto block max-h-[70dvh] max-w-full cursor-crosshair touch-none select-none outline-none"
-            onPointerMove={e => { const n = Date.now(); if (n - last.current > 40) { last.current = n; send({ t: 'move', ...pos(e) }); } }}
+            onPointerMove={e => { const n = Date.now(); if (n - last.current > 25) { last.current = n; send({ t: 'move', ...pos(e) }); } }}
             onPointerDown={e => { e.currentTarget.focus(); e.currentTarget.setPointerCapture(e.pointerId); send({ t: 'down', b: e.button, ...pos(e) }); }}
             onPointerUp={e => send({ t: 'up', b: e.button, ...pos(e) })}
             onWheel={e => send({ t: 'wheel', dy: e.deltaY })} onContextMenu={e => e.preventDefault()}

@@ -68,7 +68,7 @@ app.set('trust proxy', 1);
 app.use(compression(), cors(), express.json({ limit: '100kb' }));
 const hits = new Map(); setInterval(() => hits.clear(), 60000).unref();
 const limit = max => (q, s, n) => { const k = ip(q) + q.path, c = (hits.get(k) || 0) + 1; hits.set(k, c); c > max ? s.status(429).json({ error: 'Too many requests, wait a minute' }) : n(); };
-const wrap = f => (q, s) => f(q, s).catch(e => { console.error(e); s.status(500).json({ error: 'Server error' }); });
+const wrap = f => (q, s) => f(q, s).catch(e => { console.error(e); s.status(500).json({ error: 'The server had a problem. Try again in a moment. If it keeps happening, check that the database (MongoDB) is running.' }); });
 
 app.get('/api/health', (q, s) => s.json({ ok: true, db: mongoose.connection.readyState === 1 }));
 
@@ -116,7 +116,7 @@ app.get('/api/me', needUser, wrap(async (q, s) => {
   s.json({ user: { email: u.email, name: u.name, lock: { mode: (u.lock || {}).mode || 'none', fp: !!(u.lock || {}).fp, set: !!lockOf(u) } }, groups: u.groups || [], devices: ds.map(pub) });
 }));
 app.get('/api/inventory', needUser, wrap(async (q, s) => {
-  const ds = await Device.find({ owner: q.uid }).select('devId inventory.apps.n inventory.apps.p inventory.folders').lean(), out = {};
+  const ds = await Device.find({ owner: q.uid }).select('devId inventory.folders').lean(), out = {};
   ds.forEach(d => { out[d.devId] = d.inventory || { apps: [], folders: [] }; });
   s.json(out);
 }));
@@ -183,7 +183,7 @@ app.put('/api/devices/:id/policy', limit(120), wrap(async (q, s) => {
 /* ---------- the real apps of one device, in pages (first 8, then more while scrolling) ----------
    The device sends its installed apps once, with their real icons. They are kept sorted in memory (the "index"),
    so every page / search answers at once without reading the big database document again. */
-const invCache = new Map();
+const invCache = new Map(), invMeta = new Map();      // invMeta: devId -> { err } the last problem the device reported while reading its apps
 const BROWSER = /chrome|edge|firefox|opera|brave|safari|vivaldi|browser|duckduckgo|samsung internet/;
 const keyed = a => a.map(x => ({ n: x.n, p: x.p || '', i: x.i || '', k: x.n.toLowerCase() })).sort((x, y) => (x.k < y.k ? -1 : x.k > y.k ? 1 : 0));
 const appsOf = async devId => {
@@ -199,21 +199,37 @@ app.get('/api/devices/:id/apps', needUser, limit(400), wrap(async (q, s) => {
   let rows = q.query.kind === 'browsers' ? all.filter(a => BROWSER.test(a.k)) : term ? all.filter(a => a.k.includes(term)) : all;
   if (q.query.show === 'locked') rows = rows.filter(a => on.has(a.k));
   const offset = Math.max(0, parseInt(q.query.offset) || 0), lim = Math.min(40, Math.max(1, parseInt(q.query.limit) || 8));
-  s.json({ total: rows.length, next: offset + lim < rows.length ? offset + lim : null, items: rows.slice(offset, offset + lim).map(a => ({ n: a.n, p: a.p, i: a.i, on: on.has(a.k) })) });
+  const mt = meta.get(d.devId) || {}, im = invMeta.get(d.devId) || {};
+  s.json({ state: { online: agents.has(d.devId), ver: mt.v || 0, err: im.err || '', total: all.length }, total: rows.length, next: offset + lim < rows.length ? offset + lim : null, items: rows.slice(offset, offset + lim).map(a => ({ n: a.n, p: a.p, i: a.i, on: on.has(a.k) })) });
 }));
+
+/* the icons are sent after the app names, in small pieces; the website asks here for the ones it is still missing */
+app.post('/api/devices/:id/icons', needUser, limit(400), wrap(async (q, s) => {
+  const d = await Device.findOne({ devId: normId(q.params.id), owner: q.uid }).select('devId').lean();
+  if (!d) return s.status(404).json({ error: 'Device not found' });
+  const all = await appsOf(d.devId), want = new Set((Array.isArray(q.body.names) ? q.body.names : []).slice(0, 40).map(x => String(x).toLowerCase())), map = {};
+  all.forEach(a => { if (a.i && want.has(a.k)) map[a.n] = a.i; });
+  s.json({ map });
+}));
+let persistT = new Map();
+const persistApps = dev => { clearTimeout(persistT.get(dev)); persistT.set(dev, setTimeout(() => { const c = invCache.get(dev); if (c) Device.updateOne({ devId: dev }, { $set: { 'inventory.apps': c.map(({ n, p, i }) => ({ n, p, i })) } }).catch(() => {}); }, 4000)); };
 
 /* ---------- manager tools: browse a device's storage, open a locked item for a while ---------- */
 const fsPend = new Map();
 const ownedOnline = async (q, s) => {
   const d = await find(q.params.id); if (!d || String(d.owner) !== String(q.uid)) { s.status(404).json({ error: 'Device not found' }); return null; }
-  const a = agents.get(d.devId); if (!a) { s.status(409).json({ error: 'This device is offline' }); return null; }
+  const a = agents.get(d.devId); if (!a) { s.status(409).json({ error: 'This device is offline. Open FreeLock on it and check that it has internet, then try again.' }); return null; }
   return a;
 };
 app.post('/api/devices/:id/fs', needUser, limit(240), wrap(async (q, s) => {
   const a = await ownedOnline(q, s); if (!a) return;
   const rid = rnd(8), dev = normId(q.params.id);
-  fsPend.set(rid, { dev, res: s, t: setTimeout(() => { if (fsPend.delete(rid)) s.status(504).json({ error: 'The device did not answer. Make sure FreeLock is running on it, then try again.' }); }, 12000) });
+  fsPend.set(rid, { dev, res: s, t: setTimeout(() => { if (fsPend.delete(rid)) s.status(504).json({ error: 'The device is connected but did not answer. Open FreeLock on it (it may be closed, frozen or stopped by battery saver) and check its internet, then press Try again.' }); }, 12000) });
   send(a, { t: 'fs', rid, path: String(q.body.path || '').slice(0, 500) });
+}));
+app.post('/api/devices/:id/rescan', needUser, limit(30), wrap(async (q, s) => {
+  const a = await ownedOnline(q, s); if (!a) return;
+  invMeta.delete(normId(q.params.id)); send(a, { t: 'scan', icons: true }); s.json({ ok: true });
 }));
 app.post('/api/devices/:id/allow', needUser, limit(120), wrap(async (q, s) => {
   const a = await ownedOnline(q, s); if (!a) return;
@@ -263,7 +279,7 @@ app.use('/api', (q, s) => s.status(404).json({ error: 'Not found' }));
    - with the secret key  -> granted at once (unless the device owner turned on "always ask")
    - with the ID only     -> the agent shows a popup, the device owner presses Accept or Deny */
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 * 1024 });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 * 1024 });
 /* a device that went away without saying goodbye (sleep, lost network) must not stay "online": no answer to a ping = connection closed */
 setInterval(() => wss.clients.forEach(c => { if (c.alive === false) return c.terminate(); c.alive = false; if (c.readyState === 1) c.ping(); }), 25000).unref();
 
@@ -297,9 +313,10 @@ wss.on('connection', (ws, req) => {
         clearTimeout(timer); dev = d.devId; role = m.role; ws.keyed = keyed; ws.dev = dev;
         if (role === 'agent') {
           const old = agents.get(dev); if (old && old !== ws) old.close();
-          agents.set(dev, ws); meta.set(dev, { approve: !!m.approve }); d.lastSeen = new Date(); d.lastIp = ws.ip; await d.save();
+          agents.set(dev, ws); meta.set(dev, { approve: !!m.approve, v: Number(m.v) || 0 }); d.lastSeen = new Date(); d.lastIp = ws.ip; await d.save();
           send(ws, { t: 'policy', policy: policyOf(d, await ownerOf(d)) });
           tellAgent(dev);
+          appsOf(dev).then(c => { if (!c.length) send(ws, { t: 'scan', icons: true }); }).catch(() => {});      // the server has no apps of this device yet: ask for them now
           (viewers.get(dev) || []).forEach(v => { send(v, { t: 'agent', online: true }); ask(dev, v); });
         } else {
           if (!viewers.has(dev)) viewers.set(dev, new Set());
@@ -309,17 +326,25 @@ wss.on('connection', (ws, req) => {
         return;
       }
       if (role === 'agent') {
-        if (bin) { granted(dev).forEach(v => { if (v.bufferedAmount < 2e6) send(v, data, true); }); return; }
+        if (bin) { granted(dev).forEach(v => { if (v.bufferedAmount < 3e5) send(v, data, true); }); return; }
         const m = JSON.parse(data.toString());
         if (m.t === 'inventory') {
+          const old = new Map((invCache.get(dev) || await appsOf(dev)).map(a => [a.k, a.i]));       // keep the icons already received
           const apps = (Array.isArray(m.apps) ? m.apps : []).slice(0, 600).map(x => ({ n: String(x.n || '').slice(0, 80), p: String(x.p || '').slice(0, 260), i: String(x.i || '').slice(0, 12000) })).filter(x => x.n);
+          apps.forEach(a => { if (!a.i) a.i = old.get(a.n.toLowerCase()) || ''; });
           const folders = (Array.isArray(m.folders) ? m.folders : []).slice(0, 300).map(x => String(x).slice(0, 200)).filter(Boolean);
-          invCache.set(dev, keyed(apps));
-          await Device.updateOne({ devId: dev }, { $set: { inventory: { apps: keyed(apps).map(({ n, p, i }) => ({ n, p, i })), folders } } });
+          invCache.set(dev, keyed(apps)); invMeta.delete(dev); persistApps(dev);
+          await Device.updateOne({ devId: dev }, { $set: { 'inventory.folders': folders } });
         }
+        else if (m.t === 'icons') {
+          const c = invCache.get(dev) || await appsOf(dev), by = new Map(c.map(a => [a.k, a]));
+          (Array.isArray(m.items) ? m.items : []).slice(0, 60).forEach(x => { const a = by.get(String(x.n || '').toLowerCase()); if (a) a.i = String(x.i || '').slice(0, 12000); });
+          persistApps(dev);
+        }
+        else if (m.t === 'inv_err') invMeta.set(dev, { err: String(m.msg || 'Unknown problem').slice(0, 300) });
         else if (m.t === 'fsr') { const p = fsPend.get(m.rid); if (p && p.dev === dev) { clearTimeout(p.t); fsPend.delete(m.rid); p.res.json({ path: m.path || '', items: (m.items || []).slice(0, 500), err: m.err }); } }
         else if (m.t === 'answer') { const v = pend.get(m.rid); if (!v || v.dev !== dev) return; pend.delete(m.rid); v.rid = null; v.ok = !!m.ok; send(v, { t: 'consent', ok: v.ok, why: v.ok ? undefined : 'denied' }); tellAgent(dev); }
-        else if (m.t === 'cfg') meta.set(dev, { approve: !!m.approve });
+        else if (m.t === 'cfg') meta.set(dev, { ...(meta.get(dev) || {}), approve: !!m.approve });
         else if (m.t === 'end') { granted(dev).forEach(v => deny(v, 'ended')); tellAgent(dev); }
         else granted(dev).forEach(v => send(v, data.toString()));
       } else if (!bin && ws.ok) {

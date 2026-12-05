@@ -14,11 +14,13 @@ export const logout = () => { try { localStorage.removeItem(TK); localStorage.re
 export async function api(p, body, method) {
   const tok = getToken();
   let r;
-  try { r = await fetch(API + '/api' + p, { method: method || (body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', ...(tok ? { Authorization: 'Bearer ' + tok } : {}) }, body: body ? JSON.stringify(body) : undefined }); }
-  catch { throw new Error('Cannot reach the server'); }
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
+  try { r = await fetch(API + '/api' + p, { method: method || (body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', ...(tok ? { Authorization: 'Bearer ' + tok } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: ctl.signal }); }
+  catch (e) { throw new Error(e && e.name === 'AbortError' ? 'The server is taking too long to answer. Wait a few seconds and try again (free hosting can need up to 30 seconds to wake up).' : 'Cannot reach the server. Check your internet connection, then reload this page.'); }
+  finally { clearTimeout(timer); }
   const j = await r.json().catch(() => ({}));
   if (r.status === 401 && tok && p !== '/auth/login') { logout(); throw new Error('Please log in again'); }
-  if (!r.ok) throw new Error(j.error || 'Request failed');
+  if (!r.ok) throw new Error(j.error || (r.status === 429 ? 'Too many requests. Wait a minute and try again.' : r.status >= 502 ? 'The server is starting or busy. Wait about 30 seconds and try again.' : r.status >= 500 ? 'The server had a problem. Try again in a moment.' : 'Request failed. Try again.'));
   return j;
 }
 

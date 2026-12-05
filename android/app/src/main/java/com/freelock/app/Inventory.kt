@@ -19,7 +19,7 @@ object Inventory {
             pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
                 .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
                 .filter { it.first != c.packageName }.distinctBy { it.first }.sortedBy { it.second.lowercase() }.take(500)
-                .forEach { apps.put(JSONObject().put("n", it.second).put("p", it.first).put("i", icon(pm, it.first))) }
+                .forEach { apps.put(JSONObject().put("n", it.second).put("p", it.first)) }
         }
         val folders = JSONArray()
         runCatching {
@@ -27,6 +27,21 @@ object Inventory {
                 ?.map { it.name }?.sortedBy { it.lowercase() }?.take(150)?.forEach { folders.put(it) }
         }
         return JSONObject().put("t", "inventory").put("apps", apps).put("folders", folders)
+    }
+
+    /** The icons, in small pieces of `size` apps (one message each) so a slow upload never chokes the connection. */
+    fun iconBatches(c: Context, size: Int = 20): List<JSONObject> {
+        val pm = c.packageManager
+        val list = runCatching {
+            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
+                .filter { it.first != c.packageName }.distinctBy { it.first }.sortedBy { it.second.lowercase() }.take(500)
+        }.getOrDefault(emptyList())
+        return list.chunked(size).map { chunk ->
+            val arr = JSONArray()
+            chunk.forEach { val ic = icon(pm, it.first); if (ic.isNotEmpty()) arr.put(JSONObject().put("n", it.second).put("i", ic)) }
+            JSONObject().put("t", "icons").put("items", arr)
+        }
     }
 
     /** The app's real icon, exactly as the phone shows it (40 px PNG, base64). Empty if the phone cannot give it. */
