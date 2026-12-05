@@ -1,6 +1,6 @@
 'use client';
 import { useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Copy, KeyRound, Minus, Monitor, Pencil, Plus, Search, Smartphone, Trash2, Users } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Copy, Download, KeyRound, Minus, Monitor, Pencil, Plus, Search, Smartphone, Trash2, Users } from 'lucide-react';
 import Shell from '../components/Shell';
 import { Dot, Empty, Select, Sheet, btn, btn2, card, inp } from '../components/ui';
 import { api, uid, useWorkspace } from '../lib/store';
@@ -22,7 +22,7 @@ export default function Devices() {
         <button onClick={() => w.toggleDev(d.devId)} aria-pressed={on} aria-label={`${on ? 'Deselect' : 'Select'} ${d.name}`} className="flex min-w-0 flex-1 items-center gap-3 py-2 text-left">
           <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${on ? 'bg-brand text-white' : 'bg-soft text-brand'}`}>{on ? <Check size={20} /> : <DevIcon d={d} size={20} />}</span>
           <span className="min-w-0"><b className="block truncate font-semibold">{d.name}</b>
-            <small className="flex items-center gap-1.5 text-muted"><Dot on={d.online} />{d.online ? 'Online' : 'Offline'}{d.lastIp ? ` · ${d.lastIp}` : ''}</small></span>
+            <small className="flex items-center gap-1.5 text-muted"><Dot on={d.online} />{d.online ? 'Online' : 'Offline'}{d.access === 'request' ? ' · ask to connect' : d.lastIp ? ` · ${d.lastIp}` : ''}</small></span>
         </button>
         {!nested && <button onClick={() => setSheet({ cred: d.devId })} aria-label={`ID and key: ${d.name}`} className="rounded-lg p-2 hover:bg-soft"><KeyRound size={20} /></button>}
       </div>
@@ -38,7 +38,7 @@ export default function Devices() {
         <button className={btn + ' h-10 px-3'} onClick={() => setSheet('add')}><Plus size={18} />Add</button>
       </div>
 
-      {!list.length ? <Empty icon={Monitor} text="No devices yet. Tap Add and enter a device ID and key." /> : <>
+      {!list.length ? <Empty icon={Monitor} text="No devices yet. Tap Add and enter a device ID (and key)." /> : <>
         <div className="mb-1.5 flex min-h-9 items-center gap-1 px-1 text-sm text-muted">
           <span className="flex-1">{sel.length} of {list.length} selected</span>
           <button className="rounded-lg px-2 py-1.5 font-semibold text-brand hover:bg-soft" onClick={() => w.setSel(all ? [sel[0]] : list.map(d => d.devId))}>{all ? 'Only one' : 'Select all'}</button>
@@ -87,20 +87,21 @@ function AddSheet({ w, onClose }) {
     try {
       const c = { id: id.trim().toUpperCase(), key: key.replace(/\s/g, '').toUpperCase() };
       if (!/^FL-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(c.id)) throw new Error('Device ID looks like FL-XXXX-XXXX');
-      if (!(await api('/devices/check', { items: [c] })).devices.length) throw new Error('Wrong ID or secret key');
+      if (!(await api('/devices/check', { items: [c] })).devices.length) throw new Error(c.key ? 'Wrong ID or secret key' : 'Unknown device ID');
       w.set(p => ({ ...p, creds: [...p.creds.filter(x => x.id !== c.id), c], sel: [...new Set([...w.sel, c.id])] })); onClose();
     } catch (x) { setE(x.message); }
     setBusy(false);
   };
   return (
     <Sheet title="Add device" onClose={onClose}>
-      <p className="mb-3 text-sm text-muted">On the device you want to manage, run <code className="rounded bg-soft px-1">python agent.py --server {typeof location !== 'undefined' ? location.origin : ''}</code>. It prints its own ID and secret key. Enter them here.</p>
+      <p className="mb-3 text-sm text-muted">The person on the device opens the FreeLock app and sees its <b>Device ID</b> and <b>Secret key</b>. Enter the ID, then either the key (direct access) or nothing (you will send a request and they press Accept).</p>
+      <a href="/download" target="_blank" rel="noreferrer" className={btn2 + ' mb-3 w-full'}><Download size={18} />Get the download link for a new device</a>
       <label className="mb-1 block text-sm font-semibold" htmlFor="did">Device ID</label>
       <input id="did" className={inp + ' mb-3 font-mono uppercase'} placeholder="FL-XXXX-XXXX" autoCapitalize="characters" autoComplete="off" value={id} onChange={e => setId(e.target.value)} />
-      <label className="mb-1 block text-sm font-semibold" htmlFor="dkey">Secret key</label>
-      <input id="dkey" type="password" className={inp + ' mb-3 font-mono uppercase'} placeholder="XXXX-XXXX-XXXX-XXXX" autoComplete="off" value={key} onChange={e => setKey(e.target.value)} onKeyDown={e => e.key === 'Enter' && go()} />
+      <label className="mb-1 block text-sm font-semibold" htmlFor="dkey">Secret key <span className="font-normal text-muted">(optional)</span></label>
+      <input id="dkey" type="password" className={inp + ' mb-3 font-mono uppercase'} placeholder="Leave empty to send a request" autoComplete="off" value={key} onChange={e => setKey(e.target.value)} onKeyDown={e => e.key === 'Enter' && go()} />
       {e && <p role="alert" className="mb-3 text-sm text-danger">{e}</p>}
-      <button className={btn + ' w-full'} onClick={go} disabled={busy || !id || !key}><Plus size={18} />{busy ? 'Checking...' : 'Add device'}</button>
+      <button className={btn + ' w-full'} onClick={go} disabled={busy || !id}><Plus size={18} />{busy ? 'Checking...' : key ? 'Add device' : 'Add (ask to connect)'}</button>
     </Sheet>
   );
 }
@@ -135,11 +136,12 @@ function CredSheet({ w, id, onClose }) {
   const copy = (t, k) => { try { navigator.clipboard.writeText(t); setDone(k); setTimeout(() => setDone(''), 1500); } catch {} };
   return (
     <Sheet title={d.name} onClose={onClose}>
-      {[['Device ID', d.devId, 'id'], ['Secret key', show ? key : '••••-••••-••••-••••', 'key']].map(([l, v, k]) => (
+      {[['Device ID', d.devId, 'id'], ...(key ? [['Secret key', show ? key : '••••-••••-••••-••••', 'key']] : [])].map(([l, v, k]) => (
         <div key={k} className="mb-3"><p className="mb-1 text-sm font-semibold">{l}</p>
           <div className="flex gap-2"><code className="flex h-11 min-w-0 flex-1 items-center truncate rounded-xl border border-line px-3 font-mono">{v}</code>
             {k === 'key' && <button className={btn2 + ' px-3'} onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>}
             <button className={btn2 + ' px-3'} aria-label={`Copy ${l}`} onClick={() => copy(k === 'id' ? d.devId : key, k)}>{done === k ? <Check size={18} /> : <Copy size={18} />}</button></div></div>))}
+      {!key && <p className="mb-3 text-sm text-muted">No secret key saved: connecting sends a request that the person on the device must accept. Locking needs the key.</p>}
       <button className={btn2 + ' mt-2 w-full text-danger'} onClick={() => { w.set(p => ({ ...p, creds: p.creds.filter(c => c.id !== id), sel: p.sel.filter(x => x !== id), groups: p.groups.map(g => ({ ...g, ids: g.ids.filter(x => x !== id) })).filter(g => g.ids.length) })); onClose(); }}><Trash2 size={18} />Remove from my list</button>
     </Sheet>
   );

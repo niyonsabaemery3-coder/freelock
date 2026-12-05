@@ -9,7 +9,7 @@ const TABS = [['apps', 'Apps', LayoutGrid, 'App name, e.g. chrome'], ['folders',
 const norm = (tab, v) => { v = v.trim(); return tab === 'sites' ? v.toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').split(/[/?#]/)[0] : v; };
 
 export default function LockPage() {
-  const w = useWorkspace(), { selected } = w, total = selected.length;
+  const w = useWorkspace(), selected = w.selected.filter(d => w.keyOf(d.devId)), skipped = w.selected.length - selected.length, total = selected.length;
   const [tab, setTab] = useState('apps'), [flt, setFlt] = useState('all'), [q, setQ] = useState(''), [txt, setTxt] = useState(''), [busy, setBusy] = useState(false), [msg, setMsg] = useState('');
   const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 
@@ -34,7 +34,7 @@ export default function LockPage() {
 
   return (
     <Shell title={`Lock · ${total} device${total === 1 ? '' : 's'}`} err={w.err || msg}>
-      {!total ? <Empty icon={Lock} text="Add a device first (Devices tab)" /> : <>
+      {!total ? <Empty icon={Lock} text={skipped ? 'Locking needs the secret key. Add the device with its key (Devices tab).' : 'Add a device first (Devices tab)'} /> : <>
         <div className="mb-2 flex gap-2">
           <div role="group" aria-label="Lock type" className="flex flex-1 rounded-xl border border-line bg-bg p-0.5">
             {TABS.map(([id, t, I]) => <button key={id} aria-pressed={tab === id} onClick={() => setTab(id)} className={`flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg text-sm font-semibold ${tab === id ? 'bg-brand text-white' : 'text-muted'}`}><I size={16} className="hidden sm:block" />{t}</button>)}</div>
@@ -56,6 +56,7 @@ export default function LockPage() {
             <Switch label={`Lock ${i.n}`} on={i.st === 'on'} mixed={i.st === 'mix'} onChange={() => !busy && apply(a => put(a, i.n, i.st !== 'on'))} />
             <button aria-label={`Delete ${i.n}`} className="rounded-lg p-2 hover:bg-soft" onClick={() => apply(a => a.filter(x => !same(x.n, i.n)))}><Trash2 size={18} /></button>
           </div>))}</div> : <Empty icon={Search} text={items.length ? 'No results' : `No ${tab} yet`} />}
+        {skipped > 0 && <p className="mt-3 rounded-xl bg-soft px-3 py-2 text-sm">{skipped} selected device{skipped === 1 ? ' has' : 's have'} no secret key saved and {skipped === 1 ? 'is' : 'are'} skipped here.</p>}
         <p className="mt-3 px-1 text-xs text-muted">Changes apply to the {total} selected device{total === 1 ? '' : 's'} and reach online agents instantly. Select one device (or a group) on the Devices tab to give different devices different permissions.</p>
       </>}
     </Shell>
