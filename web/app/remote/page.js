@@ -3,11 +3,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Circle, Keyboard, Maximize2, Monitor, MonitorPlay, Smartphone, Square, SquareStack } from 'lucide-react';
 import Shell from '../../components/Shell';
 import { Dot, Empty, btn, btn2, card } from '../../components/ui';
-import { useWorkspace, wsUrl } from '../../lib/store';
+import { getToken, useWorkspace, wsUrl } from '../../lib/store';
 
 const MSG = {
   connecting: 'Connecting...', waiting: 'Request sent. Waiting for the person on the device to press Accept.', offline: 'This device is offline. Start the FreeLock agent on it.',
-  denied: 'The request was declined, ended or timed out.', error: 'Connection refused: wrong ID or secret key.', idle: ''
+  denied: 'The request was declined, ended or timed out.', error: 'Connection refused. Log in again.', idle: ''
 };
 
 export default function Remote() {
@@ -17,10 +17,9 @@ export default function Remote() {
   useEffect(() => stop, [stop]);
 
   const connect = dId => {
-    const key = w.keyOf(dId) || undefined;
-    stop(); setId(dId); setSt('connecting');
+        stop(); setId(dId); setSt('connecting');
     const sock = new WebSocket(wsUrl()); ws.current = sock;
-    sock.onopen = () => sock.send(JSON.stringify({ t: 'auth', role: 'view', id: dId, key }));
+    sock.onopen = () => sock.send(JSON.stringify({ t: 'auth', role: 'view', id: dId, token: getToken() }));
     sock.onmessage = async e => {
       if (typeof e.data === 'string') {
         const m = JSON.parse(e.data);
@@ -52,8 +51,8 @@ export default function Remote() {
             <button key={d.devId} disabled={!d.online && id !== d.devId} onClick={() => (id === d.devId && st !== 'idle' ? stop() : connect(d.devId))}
               className={`flex min-h-14 w-full items-center gap-3 px-3 text-left disabled:opacity-50 ${id === d.devId && st !== 'idle' ? 'bg-soft/60' : ''}`}>
               <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-soft text-brand">{d.type === 'phone' ? <Smartphone size={20} /> : <Monitor size={20} />}</span>
-              <span className="min-w-0 flex-1"><b className="block truncate font-semibold">{d.name}</b><small className="flex items-center gap-1.5 text-muted"><Dot on={d.online} />{d.online ? 'Online' : 'Offline'}{d.lastIp ? ` · ${d.lastIp}` : ''}</small></span>
-              <span className="text-sm font-semibold text-brand">{id === d.devId && st !== 'idle' ? 'Disconnect' : w.keyOf(d.devId) ? 'Connect' : 'Send request'}</span>
+              <span className="min-w-0 flex-1"><b className="block truncate font-semibold">{d.name}</b><small className="flex items-center gap-1.5 text-muted"><Dot on={d.online} />{d.online ? 'Online' : 'Offline'}</small></span>
+              <span className="text-sm font-semibold text-brand">{id === d.devId && st !== 'idle' ? 'Disconnect' : 'Connect'}</span>
             </button>))}
         </div>
 

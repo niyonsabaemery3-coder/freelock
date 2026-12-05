@@ -39,6 +39,7 @@ echo For Each x In WScript.Arguments: a = a ^& " " ^& x: Next
 echo CreateObject("WScript.Shell"^).Run """%DIR%\venv\Scripts\pythonw.exe"" ""%DIR%\agent.py"" --server %SERVER%" ^& a, 0, False
 ) > "%DIR%\FreeLock.vbs"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=New-Object -ComObject WScript.Shell; foreach($p in @([Environment]::GetFolderPath('Desktop')+'\FreeLock.lnk',[Environment]::GetFolderPath('Startup')+'\FreeLock.lnk')){$l=$s.CreateShortcut($p);$l.TargetPath='wscript.exe';$l.Arguments='\"%DIR%\FreeLock.vbs\"';$l.WorkingDirectory='%DIR%';$l.Save()}; $a=$s.CreateShortcut([Environment]::GetFolderPath('Startup')+'\FreeLock.lnk');$a.TargetPath='wscript.exe';$a.Arguments='\"%DIR%\FreeLock.vbs\" --minimized';$a.Save()"
+schtasks /create /f /tn "FreeLock" /tr "wscript.exe \"%DIR%\FreeLock.vbs\" --minimized" /sc onlogon /rl limited >nul 2>&1
 echo.
 echo  Done! Opening FreeLock ...
 start "" wscript.exe "%DIR%\FreeLock.vbs"

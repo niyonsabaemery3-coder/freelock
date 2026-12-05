@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """FreeLock agent - the app that runs on the computer you want to manage.
 
-Opens a small window that shows this device's  Device ID  and  Secret key.
- * Someone with ID + Secret key connects directly (like a password).
- * Someone with the ID only sends a request; a popup appears here and YOU press Accept or Deny.
+First start: log in with your FreeLock account (email + password, or Google). The computer then joins your account by itself.
+ * You (logged in on the website) can lock apps / folders / websites here and open this computer remotely.
+ * Locked apps ask for the lock code you set in Settings (PIN or password) before they run.
 Usage:  python agent.py --server https://your-app.onrender.com [--name "Office PC"] [--nogui] [--minimized]
 """
-import argparse, asyncio, io, json, os, queue, socket, sys, threading, urllib.request
+import argparse, asyncio, hashlib, hmac, io, json, os, queue, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, zlib
 
 import mss, psutil, websockets
 from PIL import Image
@@ -46,12 +46,31 @@ def save_cfg(cfg):
     except OSError: pass
 
 
-def register(server, name):
-    req = urllib.request.Request(server + '/api/register', json.dumps({'name': name, 'type': 'desktop'}).encode(), {'Content-Type': 'application/json'})
-    cfg = json.load(urllib.request.urlopen(req, timeout=20))
+def http(server, path, body=None, token=None):
+    h = {'Content-Type': 'application/json'}
+    if token: h['Authorization'] = 'Bearer ' + token
+    req = urllib.request.Request(server + path, json.dumps(body).encode() if body is not None else None, h)
+    try:
+        return json.load(urllib.request.urlopen(req, timeout=20))
+    except urllib.error.HTTPError as e:
+        try: msg = json.load(e).get('error')
+        except Exception: msg = None
+        raise Exception(msg or 'Server error %s' % e.code)
+    except OSError:
+        raise Exception('Cannot reach the server')
+
+
+def register(server, name, token):
+    cfg = http(server, '/api/register', {'name': name, 'type': 'desktop'}, token)   # token = your login -> the device joins your account
     cfg.update(server=server, approve=False)
-    save_cfg(cfg)
     return cfg
+
+
+def check_code(code):
+    lk = POLICY.get('lock')
+    if not lk: return True
+    h = hashlib.pbkdf2_hmac('sha256', str(code).encode(), lk['salt'].encode(), int(lk.get('iter', 20000)), 32).hex()
+    return hmac.compare_digest(h, lk['hash'])
 
 
 # ---------------------------------------------------------------- locking (apps + websites)
@@ -69,35 +88,111 @@ def apply_sites(sites):
         print('! Run the agent as Administrator/root to block websites')
 
 
+FSTATE = os.path.expanduser('~/.freelock-folders.json')
+ALLOWED = set()
+
+
+def folder_path(n):
+    n = os.path.expanduser(n)
+    return n if os.path.isabs(n) else os.path.join(os.path.expanduser('~'), n)
+
+
+def lock_folder(path, st):
+    if not os.path.isdir(path): return
+    if os.name == 'nt': subprocess.run(['icacls', path, '/deny', '*S-1-1-0:(OI)(CI)(RX)'], capture_output=True)
+    else:
+        st[path] = os.stat(path).st_mode & 0o7777; os.chmod(path, 0)
+
+
+def unlock_folder(path, st):
+    if os.name == 'nt': subprocess.run(['icacls', path, '/remove:d', '*S-1-1-0'], capture_output=True)
+    elif path in st:
+        try: os.chmod(path, st[path])
+        except OSError: pass
+
+
+def apply_folders(folders):
+    try: st = json.load(open(FSTATE))
+    except (OSError, ValueError): st = {'on': [], 'modes': {}}
+    want = {folder_path(f['n']) for f in folders if f['on']}; have = set(st['on'])
+    for p in want - have:
+        try: lock_folder(p, st['modes'])
+        except Exception as e: print('Folder lock failed:', p, e)
+    for p in have - want:
+        try: unlock_folder(p, st['modes'])
+        except Exception as e: print('Folder unlock failed:', p, e)
+    st['on'] = sorted(want)
+    try: json.dump(st, open(FSTATE, 'w'))
+    except OSError: pass
+
+
 def apply_policy(p):
     POLICY.update(p)
     apply_sites(POLICY['sites'])
-    print('Lock policy updated: %d apps, %d websites' % (sum(a['on'] for a in POLICY['apps']), sum(s['on'] for s in POLICY['sites'])))
+    threading.Thread(target=apply_folders, args=(POLICY['folders'],), daemon=True).start()
+    print('Lock policy updated: %d apps, %d folders, %d websites%s' % (sum(a['on'] for a in POLICY['apps']), sum(f['on'] for f in POLICY['folders']), sum(x['on'] for x in POLICY['sites']), ', lock code set' if POLICY.get('lock') else ''))
 
 
-async def guard():
-    me = os.getpid()
+def procs_named(name):
+    for p in psutil.process_iter(['name']):
+        if (p.info['name'] or '').lower().removesuffix('.exe') == name: yield p
+
+
+async def guard(core):
+    """A locked app that starts is paused at once. With a lock code set, a window asks for it: right code = it continues, otherwise it is closed."""
+    me, asking = os.getpid(), set()
     while True:
         names = {a['n'].lower().removesuffix('.exe') for a in POLICY['apps'] if a['on']}
-        if names:
-            for p in psutil.process_iter(['name']):
-                if p.pid != me and (p.info['name'] or '').lower().removesuffix('.exe') in names:
+        running = set()
+        for n in names:
+            for p in procs_named(n):
+                if p.pid == me: continue
+                running.add(n)
+                if n in ALLOWED: continue
+                if POLICY.get('lock') and core.ui.can_prompt:
+                    try: p.suspend()
+                    except Exception: pass
+                    if n not in asking: asking.add(n); asyncio.create_task(core.ask_code(n, asking))
+                elif n not in asking:
                     try: p.kill()
                     except Exception: pass
-        await asyncio.sleep(2)
+        ALLOWED.intersection_update(running)      # once the app is fully closed it is locked again
+        await asyncio.sleep(1.5)
+
+
+def inventory():
+    skip = {'system', 'registry', 'svchost', 'csrss', 'smss', 'wininit', 'services', 'lsass', 'dwm', 'conhost', 'fontdrvhost', 'memcompression', 'system idle process', 'runtimebroker', 'python', 'pythonw', 'freelock'}
+    apps = set()
+    for p in psutil.process_iter(['name', 'exe']):
+        n = (p.info['name'] or '').removesuffix('.exe')
+        if n and p.info['exe'] and n.lower() not in skip: apps.add(n)
+    home = os.path.expanduser('~')
+    try: folders = sorted(d for d in os.listdir(home) if not d.startswith('.') and os.path.isdir(os.path.join(home, d)))[:100]
+    except OSError: folders = []
+    return {'t': 'inventory', 'apps': [{'n': n, 'p': ''} for n in sorted(apps, key=str.lower)[:300]], 'folders': folders}
 
 
 # ---------------------------------------------------------------- remote screen + input
+def grab_jpeg(sc, mon):
+    shot = sc.grab(mon)
+    crc = zlib.adler32(shot.raw)
+    im = Image.frombytes('RGB', shot.size, shot.bgra, 'raw', 'BGRX')
+    im.thumbnail((1100, 1100), Image.BILINEAR)
+    buf = io.BytesIO(); im.save(buf, 'JPEG', quality=50)
+    return crc, buf.getvalue()
+
+
 async def stream(ws, st, mon):
+    last, sent = None, 0
     with mss.mss() as sc:
         while True:
             if st['n'] > 0:
-                shot = sc.grab(mon)
-                im = Image.frombytes('RGB', shot.size, shot.bgra, 'raw', 'BGRX')
-                im.thumbnail((1280, 1280)); buf = io.BytesIO(); im.save(buf, 'JPEG', quality=55)
-                await ws.send(buf.getvalue()); await asyncio.sleep(0.12)
+                crc, jpg = await asyncio.to_thread(grab_jpeg, sc, mon)
+                if crc != last or time.time() - sent > 1:    # screen did not change: send nothing (fast + saves data)
+                    await ws.send(jpg); last, sent = crc, time.time()
+                await asyncio.sleep(0.06)
             else:
-                await asyncio.sleep(0.3)
+                last = None; await asyncio.sleep(0.3)
 
 
 def handle(m, mon):
@@ -126,7 +221,7 @@ class Core:
         self.server, self.name, self.ui = server, name, ui
         self.cfg = load_cfg()
         if self.cfg and self.cfg.get('server') != server: self.cfg = None   # another server -> new identity
-        self.loop = None; self.ws = None; self.st = {'n': 0}
+        self.loop = None; self.ws = None; self.st = {'n': 0}; self.ready = threading.Event(); self.pending = {}
 
     def start(self):
         threading.Thread(target=lambda: asyncio.run(self.main()), daemon=True).start()
@@ -134,6 +229,67 @@ class Core:
     def _send(self, m):
         if self.loop and self.ws:
             asyncio.run_coroutine_threadsafe(self.ws.send(json.dumps(m)), self.loop)
+
+    # ---- login (called by the window / console, runs in a helper thread)
+    def login(self, email, pw, signup=False):
+        def run():
+            try:
+                r = http(self.server, '/api/auth/' + ('signup' if signup else 'login'), {'email': email, 'password': pw})
+                self._finish(r['token'], r['user']['email'])
+            except Exception as e: self.ui.emit('login_err', str(e))
+        threading.Thread(target=run, daemon=True).start()
+
+    def google(self):
+        import http.server, webbrowser
+        core, got = self, threading.Event()
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(h):
+                tok = (urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query).get('token') or [''])[0]
+                h.send_response(200 if tok else 404); h.send_header('Content-Type', 'text/html; charset=utf-8'); h.end_headers()
+                if tok:
+                    h.wfile.write(b'<h3>FreeLock: login done. You can close this tab.</h3>'); got.set()
+                    threading.Thread(target=lambda: core._finish_safe(tok), daemon=True).start()
+            def log_message(h, *a): pass
+        srv = http.server.HTTPServer(('127.0.0.1', 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=lambda: (got.wait(300), srv.shutdown()), daemon=True).start()
+        webbrowser.open('%s/link/?cb=%s' % (self.server, urllib.parse.quote('http://127.0.0.1:%d/cb' % srv.server_port, safe='')))
+
+    def _finish_safe(self, tok):
+        try: self._finish(tok, '')
+        except Exception as e: self.ui.emit('login_err', str(e))
+
+    def _finish(self, token, email):
+        if self.cfg:    # device existed before accounts: put it into the account
+            http(self.server, '/api/devices/claim', {'id': self.cfg['devId'], 'key': self.cfg['key']}, token)
+        else:
+            self.cfg = register(self.server, self.name, token)
+        if email: self.cfg['email'] = email
+        else: self.cfg.setdefault('email', 'your account')
+        save_cfg(self.cfg); self.ui.emit('creds', self.cfg); self.ready.set()
+
+    # ---- lock code window result
+    def unlock_done(self, name, ok):
+        fut = self.pending.pop(name, None)
+        if fut and self.loop: self.loop.call_soon_threadsafe(lambda: fut.done() or fut.set_result(bool(ok)))
+
+    async def ask_code(self, name, asking):
+        fut = self.loop.create_future(); self.pending[name] = fut
+        self.ui.emit('unlock', name, POLICY.get('lock') or {})
+        ok = await fut
+        for p in procs_named(name):
+            try:
+                if ok: p.resume()
+                else: p.kill()
+            except Exception: pass
+        if ok: ALLOWED.add(name)
+        asking.discard(name)
+
+    async def send_inventory(self, ws):
+        while True:
+            await ws.send(json.dumps(await asyncio.to_thread(inventory)))
+            await asyncio.sleep(120)
 
     def answer(self, rid, ok): self._send({'t': 'answer', 'rid': rid, 'ok': bool(ok)})
     def end(self): self._send({'t': 'end'})
@@ -143,14 +299,13 @@ class Core:
 
     async def main(self):
         self.loop = asyncio.get_running_loop()
-        while not self.cfg:
-            try:
-                self.cfg = await asyncio.to_thread(register, self.server, self.name)
-            except Exception as e:
-                self.ui.emit('state', 'error', 'Cannot reach %s - retrying...' % self.server, 0, []); print('Register failed:', e); await asyncio.sleep(4)
-        self.ui.emit('creds', self.cfg)
-        print('\n  Device ID : %s\n  Secret key: %s\n' % (self.cfg['devId'], self.cfg['key']))
-        asyncio.create_task(guard())
+        if not self.cfg:
+            self.ui.emit('need_login', True)
+            await asyncio.to_thread(self.ready.wait)          # wait until the person logged in
+        else:
+            self.ui.emit('creds', self.cfg)
+            if not self.cfg.get('email'): self.ui.emit('need_login', False)   # older install: offer to link it to the account (can be skipped)
+        asyncio.create_task(guard(self))
         url = self.server.replace('http', 'ws', 1) + '/ws'
         while True:
             self.st = st = {'n': 0}
@@ -161,7 +316,7 @@ class Core:
                     self.ws = ws
                     await ws.send(json.dumps({'t': 'auth', 'role': 'agent', 'id': self.cfg['devId'], 'key': self.cfg['key'], 'approve': bool(self.cfg.get('approve'))}))
                     self.ui.emit('state', 'online', 'Online - ready for connections', 0, [])
-                    task = asyncio.create_task(stream(ws, st, mon))
+                    task = asyncio.create_task(stream(ws, st, mon)); inv = asyncio.create_task(self.send_inventory(ws))
                     try:
                         async for raw in ws:
                             if isinstance(raw, bytes): continue
@@ -175,19 +330,33 @@ class Core:
                             elif t == 'error': self.ui.emit('state', 'error', m['msg'], 0, []); print(m['msg']); return
                             elif st['n'] > 0: handle(m, mon)
                     finally:
-                        task.cancel(); st['n'] = 0; self.ws = None
+                        task.cancel(); inv.cancel(); st['n'] = 0; self.ws = None
             except (OSError, websockets.WebSocketException) as e:
                 print('Connection lost (%s). Retrying in 3s...' % e)
                 self.ui.emit('state', 'connecting', 'Connection lost - retrying...', 0, [])
-            await asyncio.sleep(3)
+            await asyncio.sleep(2)
 
 
 # ---------------------------------------------------------------- console UI (fallback / --nogui)
 class Console:
+    can_prompt = False
+
     def __init__(self): self.core = None
 
     def emit(self, kind, *a):
         if kind == 'state': print('[%s] %s' % (a[0], a[1]))
+        elif kind == 'need_login' and a[0]:
+            def ask():
+                import getpass
+                print('\nLog in with your FreeLock account (type G for Google).')
+                while not self.core.ready.is_set():
+                    em = input('Email: ').strip()
+                    if em.lower() == 'g': self.core.google(); self.core.ready.wait(); return
+                    self.core.login(em, getpass.getpass('Password: '))
+                    self.core.ready.wait(6)
+            threading.Thread(target=ask, daemon=True).start()
+        elif kind == 'login_err': print('Login failed:', a[0])
+        elif kind == 'creds': print('Linked. Device ID: %s' % a[0]['devId'])
         elif kind == 'request':
             rid, ip, keyed = a
             threading.Thread(target=lambda: self.core.answer(rid, input('\n%s wants to VIEW and CONTROL this computer. Accept? [y/N] ' % ip).strip().lower() == 'y'), daemon=True).start()
@@ -201,17 +370,18 @@ class Console:
 
 # ---------------------------------------------------------------- window UI
 class Gui:
+    can_prompt = True
     BRAND, BG, INK, MUTED = '#4f46e5', '#f8fafc', '#0f172a', '#64748b'
 
     def __init__(self, minimized):
         import tkinter as tk
         from tkinter import ttk
         self.tk, self.ttk, self.q, self.popups, self.core, self.key, self.shown = tk, ttk, queue.Queue(), {}, None, '', False
-        r = self.root = tk.Tk(); r.title('FreeLock'); r.configure(bg=self.BG); r.geometry('440x470'); r.resizable(False, False)
+        r = self.root = tk.Tk(); r.title('FreeLock'); r.configure(bg=self.BG); r.geometry('440x520'); r.resizable(False, False)
         r.protocol('WM_DELETE_WINDOW', r.iconify)          # X = keep running in the background (taskbar)
-        f = tk.Frame(r, bg=self.BG, padx=22, pady=18); f.pack(fill='both', expand=True)
+        f = self.main_f = tk.Frame(r, bg=self.BG, padx=22, pady=18); f.pack(fill='both', expand=True)
         tk.Label(f, text='FreeLock', font=('Segoe UI', 20, 'bold'), fg=self.BRAND, bg=self.BG).pack(anchor='w')
-        tk.Label(f, text='Give these two to the person who will manage this device.', fg=self.MUTED, bg=self.BG, wraplength=390, justify='left').pack(anchor='w', pady=(0, 12))
+        tk.Label(f, text='This computer is linked to your FreeLock account. Manage it from the FreeLock website.', fg=self.MUTED, bg=self.BG, wraplength=390, justify='left').pack(anchor='w', pady=(0, 12))
         self.id_v, self.key_v, self.st_v = tk.StringVar(value='Registering...'), tk.StringVar(value=''), tk.StringVar(value='Starting...')
         self._field(f, 'Device ID', self.id_v, lambda: self._copy(self.id_v.get()))
         self.kf = self._field(f, 'Secret key', self.key_v, lambda: self._copy(self.key), reveal=True)
@@ -223,12 +393,64 @@ class Gui:
         self.ask_v = tk.BooleanVar(value=False)
         tk.Checkbutton(f, text='Always ask me to Accept, even when the secret key is used', variable=self.ask_v, command=lambda: self.core.set_approve(self.ask_v.get()),
                        bg=self.BG, fg=self.INK, activebackground=self.BG, wraplength=390, justify='left').pack(anchor='w')
-        tk.Label(f, text='ID + Secret key = direct connection.\nID only = a request popup appears here; you press Accept or Deny.', fg=self.MUTED, bg=self.BG, justify='left', wraplength=390).pack(anchor='w', pady=(10, 0))
+        tk.Label(f, text='Locked apps ask for your lock code. Closing this window keeps FreeLock running in the background.', fg=self.MUTED, bg=self.BG, justify='left', wraplength=390).pack(anchor='w', pady=(10, 0))
         bar = tk.Frame(f, bg=self.BG); bar.pack(side='bottom', fill='x')
         tk.Button(bar, text='Hide', command=r.iconify, relief='flat', bg='#e2e8f0').pack(side='left')
         tk.Button(bar, text='Quit FreeLock', command=lambda: os._exit(0), relief='flat', bg='#e2e8f0').pack(side='right')
+        self.build_login()
         if minimized: r.iconify()
         r.after(150, self.poll)
+
+    def build_login(self):
+        tk = self.tk; lf = self.login_f = tk.Frame(self.root, bg=self.BG, padx=22, pady=18)
+        tk.Label(lf, text='FreeLock', font=('Segoe UI', 20, 'bold'), fg=self.BRAND, bg=self.BG).pack(anchor='w')
+        tk.Label(lf, text='Log in with your FreeLock account. This computer will then appear in your account by itself.', fg=self.MUTED, bg=self.BG, wraplength=390, justify='left').pack(anchor='w', pady=(0, 10))
+        self.em, self.pw, self.lerr = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        for label, var, show in (('Email', self.em, ''), ('Password', self.pw, '*')):
+            tk.Label(lf, text=label, font=('Segoe UI', 9, 'bold'), fg=self.MUTED, bg=self.BG).pack(anchor='w', pady=(6, 2))
+            e = tk.Entry(lf, textvariable=var, show=show, font=('Segoe UI', 12), relief='solid', bd=1); e.pack(fill='x', ipady=4)
+            e.bind('<Return>', lambda ev: self.do_login(False))
+        tk.Label(lf, textvariable=self.lerr, fg='#dc2626', bg=self.BG, wraplength=390, justify='left').pack(anchor='w', pady=6)
+        self.login_b = tk.Button(lf, text='Log in', relief='flat', bg=self.BRAND, fg='white', command=lambda: self.do_login(False)); self.login_b.pack(fill='x', ipady=5, pady=2)
+        tk.Button(lf, text='Create account', relief='flat', bg='#e2e8f0', command=lambda: self.do_login(True)).pack(fill='x', ipady=5, pady=2)
+        tk.Button(lf, text='Continue with Google (opens your browser)', relief='flat', bg='#e2e8f0', command=self.do_google).pack(fill='x', ipady=5, pady=2)
+        self.skip_b = tk.Button(lf, text='Skip for now', relief='flat', bg=self.BG, fg=self.MUTED, command=self.hide_login)
+
+    def do_login(self, signup):
+        self.lerr.set('Please wait...'); self.core.login(self.em.get().strip(), self.pw.get(), signup)
+
+    def do_google(self):
+        self.lerr.set('Finish the login in your browser, then come back here.'); self.core.google()
+
+    def show_login(self, required):
+        self.main_f.pack_forget(); self.login_f.pack(fill='both', expand=True)
+        if required: self.skip_b.pack_forget()
+        else: self.skip_b.pack(pady=4)
+        self.root.deiconify()
+
+    def hide_login(self):
+        self.login_f.pack_forget(); self.main_f.pack(fill='both', expand=True)
+
+    def unlock_popup(self, name, lk):
+        tk = self.tk; w = tk.Toplevel(self.root); w.title('FreeLock - locked'); w.configure(bg='white'); w.attributes('-topmost', True); w.resizable(False, False)
+        tk.Label(w, text='This app is locked', font=('Segoe UI', 14, 'bold'), bg='white', fg=self.INK).pack(padx=28, pady=(18, 2))
+        tk.Label(w, text='%s\nEnter the %s to open it.' % (name, 'PIN' if lk.get('mode') == 'pin' else 'password'), bg='white', fg=self.MUTED, justify='center').pack(padx=28)
+        v, err = tk.StringVar(), tk.StringVar(); e = tk.Entry(w, textvariable=v, show='*', font=('Segoe UI', 16), justify='center', relief='solid', bd=1); e.pack(padx=28, pady=10, ipady=4)
+        tk.Label(w, textvariable=err, fg='#dc2626', bg='white').pack()
+        done = []
+
+        def ok(_=None):
+            if check_code(v.get()): done.append(1); self.core.unlock_done(name, True); w.destroy()
+            else: err.set('Wrong code'); v.set('')
+
+        def no():
+            if not done: done.append(1); self.core.unlock_done(name, False)
+            w.destroy()
+        b = tk.Frame(w, bg='white'); b.pack(pady=(4, 16))
+        tk.Button(b, text='Open', width=10, bg=self.BRAND, fg='white', relief='flat', command=ok).pack(side='left', padx=6)
+        tk.Button(b, text='Close the app', width=12, bg='#e2e8f0', relief='flat', command=no).pack(side='left', padx=6)
+        e.bind('<Return>', ok); w.protocol('WM_DELETE_WINDOW', no)
+        w.lift(); w.focus_force(); e.focus_force(); w.bell()
 
     def _field(self, f, label, var, copy, reveal=False):
         tk = self.tk
@@ -253,7 +475,11 @@ class Gui:
         self.root.after(150, self.poll)
 
     def handle(self, kind, a):
-        if kind == 'creds':
+        if kind == 'need_login': self.show_login(a[0])
+        elif kind == 'login_err': self.lerr.set(a[0])
+        elif kind == 'unlock': self.unlock_popup(*a)
+        elif kind == 'creds':
+            if self.login_f.winfo_ismapped() and a[0].get('email'): self.hide_login()
             self.id_v.set(a[0]['devId']); self.key = a[0]['key']; self.shown = True; self._toggle(); self.ask_v.set(bool(a[0].get('approve')))
         elif kind == 'state':
             s, text, n, _ = a

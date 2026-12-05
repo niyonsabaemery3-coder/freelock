@@ -1,7 +1,7 @@
 # FreeLock
 
 Lock apps / folders / websites on many devices at once, and open any connected device remotely.
-No login: every device is identified by its **Device ID + Secret key**.
+Log in once (email + password, or Google). Every phone and PC you log in on joins your account by itself.
 
 | Part | Tech |
 |---|---|
@@ -13,52 +13,62 @@ No login: every device is identified by its **Device ID + Secret key**.
 ## Run locally
 ```bash
 docker compose up -d          # MongoDB (or use a free Atlas M0 URI in .env)
-cp .env.example .env          # then: export MONGODB_URI=...   (Windows: set MONGODB_URI=...)
+cp .env.example .env          # then: export MONGODB_URI=... JWT_SECRET=...   (Windows: set ...)
 npm install && npm run build  # installs server + web, builds the UI
 npm start                     # http://localhost:4000
 ```
-### Installing the app on a device (what you give to people)
-Give them the link **`https://YOUR-SERVER/download`**. They download one file and open it:
-- Windows: `FreeLock-Setup.bat` (double-click) - installs Python by itself if missing, installs libraries, makes Desktop + Startup shortcuts, opens FreeLock.
-- macOS / Linux: `bash freelock-setup.sh` (installs Python via brew/apt/dnf/pacman if missing).
-
-The FreeLock window shows **Device ID** and **Secret key** (Copy / Show buttons) and the connection status.
-
-### Connecting from the web app (Devices > Add)
-| You enter | What happens |
+Environment variables on the server:
+| Name | What for |
 |---|---|
-| ID + Secret key | Direct connection (like a password) |
-| ID only | You press **Send request**; a popup appears on the device; when they press **Accept** you are connected |
+| `MONGODB_URI` | MongoDB (Atlas free M0 works) |
+| `JWT_SECRET` | any long random text; signs the logins (set it, or everybody is logged out when you change MONGODB_URI) |
+| `GOOGLE_CLIENT_ID` | optional, enables **Continue with Google** (see below) |
+| `PUBLIC_URL` | only if the download scripts show a wrong address behind a proxy |
 
-The device owner can tick *Always ask me to Accept* so even the key needs approval, and can press **Disconnect** at any time.
-Manual run (developers): `pip install -r agent/requirements.txt && python agent/agent.py --server http://localhost:4000`
-Set `PUBLIC_URL=https://your-app.onrender.com` on the server if the download scripts show a wrong address behind a proxy.
-Run the agent as Administrator/root if you want website blocking (it edits the hosts file).
+### Continue with Google (optional, 5 minutes)
+1. console.cloud.google.com > APIs & Services > Credentials > *Create credentials* > **OAuth client ID** > type **Web application**.
+2. *Authorized JavaScript origins*: add your site, e.g. `https://your-app.onrender.com` (and `http://localhost:4000` for tests).
+3. Copy the Client ID into the server variable `GOOGLE_CLIENT_ID`. The Google button then appears on the website, in the phone app (opens the browser) and in the PC app (opens the browser).
 
-### Android app (phone as a managed device)
-Source: `android/` (Kotlin, no UI libraries). Same flow as the PC: it shows **Device ID** + **Secret key**; you add it in the web app.
-- **Build the APK without Android Studio:** push this folder to GitHub > Actions > *Build Android APK* > Run workflow > enter your server URL > download `FreeLock-apk` > save it as `agent/android/FreeLock.apk` and redeploy. `https://YOUR-SERVER/download` then offers it (Android phones get it as the main button).
-  Or open `android/` in Android Studio and run *Build > Build APK* (set `freelockServer=https://...` in `android/gradle.properties`).
-- On the phone: open the APK (allow "install unknown apps"), tap Start, then turn on **Accessibility > FreeLock** (needed for remote tap/type and app locking).
-- **Always on the phone's owner:** Android shows its own "Start now" screen-sharing dialog every session. This cannot be skipped, even with the secret key.
-- Remote control: tap/swipe/long-press/scroll/type, plus Back / Home / Recent buttons in the web Remote tab. App locking matches app name or package (`chrome`, `whatsapp`, `com.android.settings`). Website blocking is stored but **not enforced on Android yet**.
+## How it works for you
+1. **Log in** on the website (email + password, or Google). The login is saved on that browser (90 days), so you are not asked again.
+2. **Add a device**: install FreeLock on the phone/PC (`https://YOUR-SERVER/download`) and **log in with the same account**. The device appears in *Devices* by itself. No ID or key to type. (Old devices: *Add > ID + key* moves them into your account.)
+3. **Settings > Lock code**: choose PIN or password (and fingerprint on phones). Only a salted hash is sent to the devices.
+4. **Lock tab > Apps / Folders / Websites**: you see every app and folder found on ALL your devices. Tap *WhatsApp* > you get the list of devices that have it > tick the ones to lock > *Apply*. Closing WhatsApp on all of them = tick all.
+5. When someone opens a locked app on a phone, a lock screen asks for the code (or fingerprint). On a PC the app is paused and a window asks for the code; wrong code or Cancel = the app is closed.
+6. **Remote tab**: open any of your devices from anywhere (no second approval needed for your own account, unless the device owner switched on *Always ask*).
 
-### Using it from anywhere
-Everything goes through your server, so the manager and the device can be on different networks/countries; both only need internet. Phones and PCs can all manage each other through the web app (Chrome/Safari > Share > *Add to Home screen* installs it like an app).
+## Phone (Android)
+Build the APK: push to GitHub > Actions > *Build Android APK* > Run workflow > your server URL > download `FreeLock-apk` > save as `agent/android/FreeLock.apk` > redeploy. Or Android Studio: *Build > Build APK* (`freelockServer=https://...` in `android/gradle.properties`).
+
+On the phone: open the APK, **log in**, then tap *Allow* on the 3 items shown on the main screen:
+1. **Accessibility > FreeLock > ON** (locks + remote control). Android does not allow an app to switch this on by itself.
+2. **Always running** (battery optimisation off). On Xiaomi / Tecno / Infinix / Oppo / Vivo / Huawei also switch on *Autostart*.
+3. **Storage** (All files access): lets FreeLock list your folders.
+
+What runs by itself after that:
+- **Starts when the phone turns on** (BOOT_COMPLETED, plus Android restarts the accessibility service itself) and a watchdog alarm revives it every 5 minutes if the system killed it.
+- **Locking works while the screen is off or the phone is offline**: the rules and the code hash are stored on the phone.
+- It reconnects at once when the network comes back (back-off 1.5 s to 30 s).
+- Locks: **apps** (all apps, matched by name or package), **websites** (address bar of Chrome, Firefox, Samsung, Opera, Brave, Edge...), **folders** (when a file manager shows that folder). Websites/folders are *best effort*: they read what is on screen.
+- Android always shows its own "Start now" dialog before the screen is shared. This cannot be skipped.
+
+## Computer (Windows / macOS / Linux)
+`https://YOUR-SERVER/download` > the file for your system > open it > it installs Python by itself, then asks you to log in. It starts with the computer.
+- Apps: paused at once, then the code window; right code = continues, wrong/cancel = closed.
+- Websites: blocked through the hosts file (run as Administrator/root).
+- Folders: locked with the operating system permissions (Windows `icacls`, macOS/Linux `chmod 000`) and restored on unlock.
 
 ## Free deployment
 1. MongoDB Atlas free M0 cluster, copy the connection string.
-2. Render (free Web Service) from your GitHub repo: Build `npm install && npm run build`, Start `npm start`, env `MONGODB_URI`.
-3. Agents use `--server https://your-app.onrender.com`. (Free Render sleeps after idle; first load takes ~30s.)
+2. Render (free Web Service) from your GitHub repo: Build `npm install && npm run build`, Start `npm start`, env `MONGODB_URI`, `JWT_SECRET` (and `GOOGLE_CLIENT_ID`). Free Render sleeps when idle; the first load takes ~30 s. (A free uptime pinger on `/api/health` every 10 minutes keeps it awake.)
 
-## How the pieces work
-- **Devices**: search, filter, select many; groups are selections (tap = select all members, expand to pick some).
-- **Lock**: Apps / Folders / Websites with Locked/Unlocked filter. Applies to all selected devices; select one device or a group for different permissions. Agent enforces apps (kills the process) and websites (hosts file).
-- **Remote**: pick an online device > connect with the key, or send a request and wait for **Accept** > you see the screen live and control mouse/keyboard (touch works on phones). Closing the page ends the session.
-- Secret keys are stored hashed (SHA-256). Locking and policy changes always need the key; an ID alone can only send a connection request.
+## Speed
+- The website shows the last data instantly (cached) and asks the server with **one** request every 6 s, only while the tab is visible.
+- The lock list loads the apps once (and every minute), the lock action is **one** request for all chosen devices.
+- Remote screen: frames are only sent when the screen changed, smaller JPEGs (PC 1100 px, phone 1000 px), encoding on a separate thread, gzip on all API answers.
 
-## Not included yet
-- iOS agent (iOS does not allow remote control of the device by third-party apps). iPhones can still manage other devices through the web app.
-- Android: website blocking; folder locking.
-- Folder locking enforcement in the agent (policy is stored and delivered).
-- C/C++ (not needed for this version).
+## Honest limits
+- A person who owns the phone can still turn off Accessibility or uninstall FreeLock. Android only blocks that for company-managed (Device Owner) phones. Tip: use a **6+ digit PIN**, and FreeLock asks for the lock code before logging out of the phone app.
+- iOS does not allow third-party apps to lock other apps or control the device.
+- Remote file browsing is not built yet (the app only lists folder names for locking).

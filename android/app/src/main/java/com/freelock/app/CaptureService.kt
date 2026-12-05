@@ -73,7 +73,7 @@ class CaptureService : Service() {
         var rw: Int; var rh: Int
         if (Build.VERSION.SDK_INT >= 30) { val b = wm.maximumWindowMetrics.bounds; rw = b.width(); rh = b.height() }
         else { val dm = DisplayMetrics(); @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(dm); rw = dm.widthPixels; rh = dm.heightPixels }
-        val scale = min(1f, 1280f / max(rw, rh))
+        val scale = min(1f, 1000f / max(rw, rh))
         w = max(2, (rw * scale).toInt()); hh = max(2, (rh * scale).toInt())
 
         thread = HandlerThread("freelock-capture").also { it.start() }
@@ -81,7 +81,7 @@ class CaptureService : Service() {
         val r = ImageReader.newInstance(w, hh, PixelFormat.RGBA_8888, 2); reader = r
         vd = p.createVirtualDisplay("freelock", w, hh, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, null)
         r.setOnImageAvailableListener({ rd ->
-            val wait = 120 - (SystemClock.uptimeMillis() - lastAt)
+            val wait = 70 - (SystemClock.uptimeMillis() - lastAt)
             if (wait > 0) { if (!scheduled) { scheduled = true; handler.postDelayed({ scheduled = false; grab(rd) }, wait) } } else grab(rd)
         }, handler)
         running = true; pending = false
@@ -103,12 +103,13 @@ class CaptureService : Service() {
             bmp.copyPixelsFromBuffer(p.buffer)
             val crop = if (bmp.width != w) Bitmap.createBitmap(bmp, 0, 0, w, hh) else bmp
             val out = ByteArrayOutputStream()
-            crop.compress(Bitmap.CompressFormat.JPEG, 50, out)
+            crop.compress(Bitmap.CompressFormat.JPEG, 45, out)
             if (crop !== bmp) crop.recycle()
             bmp.recycle()
             val bytes = out.toByteArray()
+            val same = last != null && last!!.contentEquals(bytes)       // screen did not change: send nothing (faster, saves data)
             last = bytes; lastAt = SystemClock.uptimeMillis()
-            FreeLockService.instance?.sendFrame(bytes)
+            if (!same) FreeLockService.instance?.sendFrame(bytes)
         } finally { img.close() }
     }
 

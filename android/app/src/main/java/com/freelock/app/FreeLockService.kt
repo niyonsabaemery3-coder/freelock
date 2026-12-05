@@ -1,5 +1,6 @@
 package com.freelock.app
 
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -7,10 +8,13 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -23,7 +27,8 @@ import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-/** Keeps the phone connected to the FreeLock server, receives requests, relays screen + control. */
+/** Keeps the phone connected to the FreeLock server, receives requests, relays screen + control.
+ *  Starts at boot, restarts itself, reconnects the moment the network returns. Lock rules are saved on the phone, so locking works offline and while the screen is off. */
 class FreeLockService : Service() {
     companion object {
         @Volatile var instance: FreeLockService? = null
@@ -34,8 +39,13 @@ class FreeLockService : Service() {
     private var ws: WebSocket? = null
     private var stopped = false
     private var prompted = false
+    private var tries = 0
+    private var wake: PowerManager.WakeLock? = null
     private val handler = Handler(Looper.getMainLooper())
-    private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
+    private val client = OkHttpClient.Builder().pingInterval(25, TimeUnit.SECONDS).connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
+    private val net = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) { handler.post { if (ws == null && !stopped) { tries = 0; connect() } } }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -44,19 +54,33 @@ class FreeLockService : Service() {
         instance = this
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) {
-            nm.createNotificationChannel(NotificationChannel("svc", "FreeLock running", NotificationManager.IMPORTANCE_LOW))
+            nm.createNotificationChannel(NotificationChannel("svc", "FreeLock running", NotificationManager.IMPORTANCE_MIN))
             nm.createNotificationChannel(NotificationChannel("req", "Connection requests", NotificationManager.IMPORTANCE_HIGH))
         }
+        runCatching { (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).registerDefaultNetworkCallback(net) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val n = NotificationCompat.Builder(this, "svc").setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setContentTitle("FreeLock is running").setContentText("This phone can be managed with its ID").setOngoing(true).setContentIntent(open).build()
+            .setContentTitle("FreeLock is protecting this phone").setOngoing(true).setContentIntent(open).setPriority(NotificationCompat.PRIORITY_MIN).build()
         ServiceCompat.startForeground(this, 1, n, if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
         stopped = false
         if (ws == null) connect()
+        Watchdog.schedule(this)
         return START_STICKY
+    }
+
+    /** Called by the watchdog: if the socket silently died while the phone slept, reconnect now. */
+    fun ensureConnected() { handler.post { if (ws == null && !stopped) { tries = 0; connect() } } }
+
+    private fun hold(on: Boolean) {
+        runCatching {
+            if (on) {
+                if (wake == null) wake = (getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "freelock:session").apply { setReferenceCounted(false) }
+                wake?.acquire(30 * 60_000L)
+            } else if (wake?.isHeld == true) wake?.release()
+        }
     }
 
     private fun connect() {
@@ -64,12 +88,15 @@ class FreeLockService : Service() {
         val id = Prefs.devId(this); val key = Prefs.key(this)
         if (id.isEmpty()) return
         State.update("Connecting...", 0)
+        hold(true)     // stay awake while (re)connecting; released as soon as we are online and idle
         val url = Prefs.server(this).replaceFirst("http", "ws") + "/ws"
         ws = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(JSONObject().put("t", "auth").put("role", "agent").put("id", id).put("key", key)
-                    .put("approve", Prefs.approve(this@FreeLockService)).toString())
+                tries = 0
+                webSocket.send(JSONObject().put("t", "auth").put("role", "agent").put("id", id).put("key", key).put("approve", Prefs.approve(this@FreeLockService)).toString())
                 State.update("Online - ready for connections", 0)
+                hold(false)
+                Thread { runCatching { webSocket.send(Inventory.build(this@FreeLockService).toString()) } }.start()
             }
             override fun onMessage(webSocket: WebSocket, text: String) { onMsg(text) }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { closed(webSocket) }
@@ -81,26 +108,27 @@ class FreeLockService : Service() {
         if (w !== ws) return
         ws = null
         State.update("Connection lost - retrying...", 0)
-        stopCapture()
-        if (!stopped) handler.postDelayed({ if (ws == null) connect() }, 3000)
+        stopCapture(); hold(false)
+        if (!stopped) { val wait = minOf(30_000L, 1_500L shl minOf(tries++, 5)); handler.postDelayed({ if (ws == null && !stopped) connect() }, wait) }
     }
 
     private fun onMsg(text: String) {
         val m = try { JSONObject(text) } catch (e: Exception) { return }
         when (m.optString("t")) {
-            "policy" -> Prefs.setPolicy(this, m.optJSONObject("policy")?.toString() ?: "{}")
+            "policy" -> { Prefs.setPolicy(this, m.optJSONObject("policy")?.toString() ?: "{}"); ControlService.instance?.policyChanged() }
             "viewers" -> {
                 val n = m.optInt("n")
                 if (n > 0) {
+                    hold(true)
                     State.update("Connected: someone is viewing this phone", n)
-                    // Connected with the secret key: Android still needs a tap on the system "Start now" dialog.
+                    // Android always needs a tap on its own "Start now" dialog before the screen can be shared (cannot be skipped).
                     if (!CaptureService.running && !CaptureService.pending && !prompted) {
                         prompted = true
-                        notifyAction(11, "Someone connected with your secret key", "Tap to start sharing your screen",
+                        notifyAction(11, "Your manager opened this phone", "Tap to start sharing your screen",
                             Intent(this, RequestActivity::class.java).putExtra("mode", "capture").putExtra("ip", "?"))
                     }
                 } else {
-                    prompted = false
+                    prompted = false; hold(false)
                     State.update("Online - ready for connections", 0)
                     stopCapture()
                 }
@@ -137,11 +165,16 @@ class FreeLockService : Service() {
     }
     fun end() { ws?.send(JSONObject().put("t", "end").toString()); stopCapture() }
     fun setApprove(on: Boolean) { Prefs.setApprove(this, on); ws?.send(JSONObject().put("t", "cfg").put("approve", on).toString()) }
-    fun sendFrame(b: ByteArray) { val w = ws ?: return; if (w.queueSize() < 2_000_000) w.send(b.toByteString(0, b.size)) }
+    fun sendFrame(b: ByteArray) { val w = ws ?: return; if (w.queueSize() < 1_000_000) w.send(b.toByteString(0, b.size)) }
+
+    override fun onTaskRemoved(rootIntent: Intent?) { Watchdog.schedule(this, 2_000L); super.onTaskRemoved(rootIntent) }
 
     override fun onDestroy() {
         stopped = true; instance = null
+        runCatching { (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(net) }
+        hold(false)
         ws?.close(1000, null); ws = null
+        if (Prefs.devId(this).isNotEmpty()) Watchdog.schedule(this, 3_000L)     // the system stopped us: come back
         super.onDestroy()
     }
 }

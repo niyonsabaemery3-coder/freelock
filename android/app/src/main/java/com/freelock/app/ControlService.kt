@@ -2,7 +2,10 @@ package com.freelock.app
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Path
 import android.os.Build
 import android.os.Bundle
@@ -13,11 +16,12 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.Toast
+import android.view.inputmethod.InputMethodManager
 import org.json.JSONObject
 import kotlin.math.hypot
 
-/** Remote control (tap / swipe / type / back / home) and app locking, via Android's Accessibility API. */
+/** Remote control (tap / swipe / type / back / home) and locking of apps, folders and websites, via Android's Accessibility API.
+ *  Locking runs fully on the phone: it keeps working while the screen is off, offline, and after a restart (Android restarts this service by itself). */
 class ControlService : AccessibilityService() {
     companion object { @Volatile var instance: ControlService? = null }
 
@@ -25,38 +29,113 @@ class ControlService : AccessibilityService() {
     private var down = false
     private var dx = 0f; private var dy = 0f; private var dt = 0L
     private val labels = HashMap<String, String>()
+    private var overlay: LockOverlay? = null
+    private val allowed = HashMap<String, Long>()      // item -> time until it stays open after the right code
+    private var current = ""
+    private var lastScan = 0L
+    private var imePkgs: Set<String> = emptySet()
+    private var rules: JSONObject = JSONObject()
+    private val screenOff = object : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) { allowed.clear(); overlay?.hide() } }
 
-    override fun onServiceConnected() { instance = this; State.onChange?.invoke() }
-    override fun onUnbind(intent: android.content.Intent?): Boolean { instance = null; return super.onUnbind(intent) }
+    override fun onServiceConnected() {
+        instance = this
+        overlay = LockOverlay(this)
+        policyChanged()
+        imePkgs = runCatching { (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).enabledInputMethodList.map { it.packageName }.toSet() }.getOrDefault(emptySet())
+        runCatching { registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF)) }
+        if (Prefs.devId(this).isNotEmpty()) runCatching { FreeLockService.start(this) }      // after a reboot Android starts this first: bring the connection up too
+        State.onChange?.invoke()
+    }
+    override fun onUnbind(intent: Intent?): Boolean { instance = null; runCatching { unregisterReceiver(screenOff) }; overlay?.hide(); return super.onUnbind(intent) }
     override fun onInterrupt() {}
 
-    // ---------- app locking ----------
+    fun policyChanged() {
+        rules = runCatching { JSONObject(Prefs.policy(this)) }.getOrDefault(JSONObject()); labels.clear()
+        main.post { if (current.isNotEmpty() && isBlockedApp(current) && !isOpen(current)) lockScreen(label(current).ifEmpty { current }, current) }   // an app that is open right now gets locked at once
+    }
+
+    // ---------- locking ----------
+    private fun onNames(kind: String): List<String> {
+        val a = rules.optJSONArray(kind) ?: return emptyList()
+        return (0 until a.length()).mapNotNull { a.optJSONObject(it) }.filter { it.optBoolean("on") }.map { it.optString("n").trim() }.filter { it.isNotEmpty() }
+    }
+
+    private fun isOpen(key: String) = (allowed[key] ?: 0L) > System.currentTimeMillis()
+
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
-        if (e == null || e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (e == null) return
         val pkg = e.packageName?.toString() ?: return
-        if (pkg == packageName || pkg == "com.android.systemui") return
-        if (isBlocked(pkg)) {
-            performGlobalAction(GLOBAL_ACTION_HOME)
-            Toast.makeText(this, "This app is locked by FreeLock", Toast.LENGTH_SHORT).show()
+        if (pkg == packageName || pkg == "com.android.systemui" || pkg in imePkgs) return
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (pkg != current) {                                          // we left an app: it stays open for 15 seconds, then locks again
+                if (current.isNotEmpty()) allowed.keys.filter { it == current || it.startsWith("$current|") }.forEach { allowed[it] = System.currentTimeMillis() + 15_000 }
+                current = pkg
+            }
+            if (isBlockedApp(pkg) && !isOpen(pkg)) lockScreen(label(pkg).ifEmpty { pkg }, pkg)
+            else scan(pkg, true)
+        } else if (e.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            val now = SystemClock.uptimeMillis()
+            if (now - lastScan < 600) return
+            lastScan = now
+            if (isBlockedApp(pkg) && !isOpen(pkg)) lockScreen(label(pkg).ifEmpty { pkg }, pkg) else scan(pkg, false)
         }
+    }
+
+    private fun lockScreen(title: String, key: String) {
+        val o = overlay ?: return
+        if (o.showing) return
+        o.show(title, onUnlocked = { allowed[key] = Long.MAX_VALUE }, onClose = { performGlobalAction(GLOBAL_ACTION_HOME) })
     }
 
     private fun label(pkg: String): String = labels.getOrPut(pkg) {
         try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString().lowercase() } catch (e: Exception) { "" }
     }
 
-    private fun isBlocked(pkg: String): Boolean {
-        val arr = runCatching { JSONObject(Prefs.policy(this)).optJSONArray("apps") }.getOrNull() ?: return false
+    private fun isBlockedApp(pkg: String): Boolean {
         val p = pkg.lowercase()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            if (!o.optBoolean("on")) continue
-            val n = o.optString("n").trim().lowercase().removeSuffix(".exe")
-            if (n.isEmpty()) continue
+        for (raw in onNames("apps")) {
+            val n = raw.lowercase().removeSuffix(".exe")
             if (p == n || label(pkg) == n || (!n.contains('.') && p.split('.').contains(n))) return true
         }
         return false
     }
+
+    /** Websites (browser address bar) and folders (file manager screens). Best effort: reads what the screen shows. */
+    private fun scan(pkg: String, force: Boolean) {
+        val sites = onNames("sites"); val folders = onNames("folders")
+        if (sites.isEmpty() && folders.isEmpty()) return
+        val isBrowser = listOf("chrome", "firefox", "browser", "opera", "brave", "emmx", "sbrowser", "duckduckgo", "vivaldi").any { pkg.contains(it) }
+        val isFiles = listOf("documentsui", "filemanager", "myfiles", "nbu.files", "fileexplorer", "explorer", "files").any { pkg.contains(it) }
+        if (!isBrowser && !isFiles) return
+        val root = rootInActiveWindow ?: return
+        if (isBrowser && sites.isNotEmpty()) {
+            val url = findUrl(root)?.lowercase()
+            if (url != null) sites.firstOrNull { url.contains(it.lowercase()) }?.let { s ->
+                if (!isOpen("$pkg|site:$s")) lockScreen(s, "$pkg|site:$s")
+                return
+            }
+        }
+        if (isFiles && folders.isNotEmpty()) {
+            val names = folders.associateBy { it.replace('\\', '/').trimEnd('/').substringAfterLast('/').lowercase() }
+            val hit = findText(root) { t -> names.containsKey(t.lowercase()) }
+            if (hit != null) { val f = names[hit.lowercase()]!!; if (!isOpen("$pkg|dir:$f")) lockScreen(f, "$pkg|dir:$f") }
+        }
+    }
+
+    private fun nodes(root: AccessibilityNodeInfo, limit: Int = 350): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>(); val q = ArrayDeque<AccessibilityNodeInfo>(); q.add(root)
+        while (q.isNotEmpty() && out.size < limit) {
+            val n = q.removeFirst(); out.add(n)
+            for (i in 0 until n.childCount) n.getChild(i)?.let { q.add(it) }
+        }
+        return out
+    }
+
+    private fun findUrl(root: AccessibilityNodeInfo): String? =
+        nodes(root).firstOrNull { (it.viewIdResourceName ?: "").lowercase().let { id -> id.contains("url") || id.contains("location_bar") } && !it.text.isNullOrBlank() }?.text?.toString()
+
+    private fun findText(root: AccessibilityNodeInfo, ok: (String) -> Boolean): String? =
+        nodes(root).mapNotNull { it.text?.toString()?.trim() }.firstOrNull { it.isNotEmpty() && ok(it) }
 
     // ---------- remote input (messages relayed from the viewer) ----------
     private fun size(): Pair<Int, Int> {

@@ -1,6 +1,9 @@
 const http = require('http'), path = require('path'), fs = require('fs'), crypto = require('crypto');
 const express = require('express'), cors = require('cors'), mongoose = require('mongoose');
 const { WebSocketServer } = require('ws');
+const compression = require('compression');
+const { promisify } = require('util');
+const scrypt = promisify(crypto.scrypt);
 
 /* ---------- helpers ---------- */
 const AL = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -12,11 +15,35 @@ const send = (ws, m, bin) => { if (ws.readyState === 1) ws.send(bin || typeof m 
 
 /* ---------- database ---------- */
 const entry = new mongoose.Schema({ n: String, on: { type: Boolean, default: true } }, { _id: false });
+const User = mongoose.model('User', new mongoose.Schema({
+  email: { type: String, unique: true, index: true }, name: String, pw: String, googleId: { type: String, index: true, sparse: true },
+  lock: { mode: { type: String, default: 'none' }, salt: String, hash: String, fp: { type: Boolean, default: false } },   // the code people must type to open a locked app
+  groups: [{ _id: false, id: String, name: String, ids: [String] }]
+}, { timestamps: true }));
 const Device = mongoose.model('Device', new mongoose.Schema({
   devId: { type: String, unique: true, index: true }, keyHash: String, name: String,
+  owner: { type: mongoose.Schema.Types.ObjectId, index: true },
   type: { type: String, enum: ['phone', 'desktop'], default: 'desktop' }, lastSeen: Date, lastIp: String,
-  policy: { apps: [entry], folders: [entry], sites: [entry] }
+  policy: { apps: [entry], folders: [entry], sites: [entry] },
+  inventory: { apps: [{ _id: false, n: String, p: String }], folders: [String] }     // what is installed / stored on the device (reported by the device)
 }));
+
+/* ---------- accounts: password hashing + signed tokens (no extra libraries) ---------- */
+const hashPw = async pw => { const salt = crypto.randomBytes(16).toString('hex'); return salt + ':' + (await scrypt(pw, salt, 32)).toString('hex'); };
+const checkPw = async (pw, st) => { const [salt, h] = String(st || '').split(':'); return !!(salt && h) && same((await scrypt(pw, salt, 32)).toString('hex'), h); };
+const SECRET = process.env.JWT_SECRET || hash('freelock:' + (process.env.MONGODB_URI || 'local'));
+if (!process.env.JWT_SECRET) console.warn('Tip: set JWT_SECRET to a long random text on your server (keeps logins safe).');
+const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url');
+const mac = t => crypto.createHmac('sha256', SECRET).update(t).digest('base64url');
+const sign = uid => { const t = b64({ uid: String(uid), exp: Date.now() + 90 * 864e5 }); return t + '.' + mac(t); };
+const verify = tok => {
+  try { const [t, m] = String(tok || '').split('.'); if (!t || !m || !same(mac(t), m)) return null; const o = JSON.parse(Buffer.from(t, 'base64url')); return o.exp > Date.now() ? o.uid : null; } catch { return null; }
+};
+const needUser = (q, s, n) => { const uid = verify((q.headers.authorization || '').replace(/^Bearer /, '')); if (!uid) return s.status(401).json({ error: 'Please log in again' }); q.uid = uid; n(); };
+const LOCK_ITER = 20000;
+const lockOf = u => (u && u.lock && u.lock.hash && u.lock.mode !== 'none' ? { mode: u.lock.mode, salt: u.lock.salt, hash: u.lock.hash, iter: LOCK_ITER, fp: !!u.lock.fp } : null);
+const cleanEmail = e => String(e || '').trim().toLowerCase().slice(0, 120);
+const okEmail = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 const normId = id => String(id || '').trim().toUpperCase();
 const find = id => Device.findOne({ devId: normId(id) });
 async function auth(id, key) {
@@ -27,15 +54,18 @@ async function auth(id, key) {
 
 /* ---------- live state ---------- */
 const agents = new Map(), viewers = new Map();
-const policyOf = d => JSON.parse(JSON.stringify(d.toObject().policy || { apps: [], folders: [], sites: [] }));
-const pub = d => ({ devId: d.devId, name: d.name, type: d.type, online: agents.has(d.devId), lastIp: d.lastIp, lastSeen: d.lastSeen, policy: policyOf(d), access: 'key' });
+const plain = d => (d.toObject ? d.toObject() : d);
+const policyOf = (d, user) => { const p = plain(d).policy || {}; return { apps: (p.apps || []).map(x => ({ n: x.n, on: x.on })), folders: (p.folders || []).map(x => ({ n: x.n, on: x.on })), sites: (p.sites || []).map(x => ({ n: x.n, on: x.on })), lock: lockOf(user) }; };
+const ownerOf = d => (d.owner ? User.findById(d.owner).lean() : null);
+const pushPolicy = async d => { const a = agents.get(d.devId); if (a) send(a, { t: 'policy', policy: policyOf(d, await ownerOf(d)) }); };
+const pub = d => { const o = plain(d); return { devId: o.devId, name: o.name, type: o.type, online: agents.has(o.devId), lastIp: o.lastIp, lastSeen: o.lastSeen, policy: policyOf(o), access: 'key', nApps: (o.inventory && o.inventory.apps || []).length, nFolders: (o.inventory && o.inventory.folders || []).length }; };
 /* ID only (no secret key): enough to ASK for a connection, never enough to read or change anything. */
 const pubLite = d => ({ devId: d.devId, name: d.name, type: d.type, online: agents.has(d.devId), policy: { apps: [], folders: [], sites: [] }, access: 'request' });
 
 /* ---------- REST ---------- */
 const app = express();
 app.set('trust proxy', 1);
-app.use(cors(), express.json({ limit: '100kb' }));
+app.use(compression(), cors(), express.json({ limit: '100kb' }));
 const hits = new Map(); setInterval(() => hits.clear(), 60000).unref();
 const limit = max => (q, s, n) => { const k = ip(q) + q.path, c = (hits.get(k) || 0) + 1; hits.set(k, c); c > max ? s.status(429).json({ error: 'Too many requests, wait a minute' }) : n(); };
 const wrap = f => (q, s) => f(q, s).catch(e => { console.error(e); s.status(500).json({ error: 'Server error' }); });
@@ -43,11 +73,90 @@ const wrap = f => (q, s) => f(q, s).catch(e => { console.error(e); s.status(500)
 app.get('/api/health', (q, s) => s.json({ ok: true, db: mongoose.connection.readyState === 1 }));
 
 app.post('/api/register', limit(10), wrap(async (q, s) => {
+  const uid = verify((q.headers.authorization || '').replace(/^Bearer /, ''));      // a device that logs in with the owner's account joins that account by itself
   const name = String(q.body.name || '').trim().slice(0, 20) || 'Device', type = q.body.type === 'phone' ? 'phone' : 'desktop';
   const key = [rnd(4), rnd(4), rnd(4), rnd(4)].join('-'); let devId;
   do { devId = 'FL-' + rnd(4) + '-' + rnd(4); } while (await Device.exists({ devId }));
-  await Device.create({ devId, keyHash: hash(key), name, type, lastIp: ip(q) });
+  await Device.create({ devId, keyHash: hash(key), name, type, lastIp: ip(q), owner: uid || undefined });
   s.json({ devId, key });
+}));
+
+/* ---------- accounts ---------- */
+const session = u => ({ token: sign(u._id), user: { email: u.email, name: u.name } });
+app.get('/api/config', (q, s) => s.json({ googleClientId: process.env.GOOGLE_CLIENT_ID || '' }));
+app.post('/api/auth/signup', limit(8), wrap(async (q, s) => {
+  const email = cleanEmail(q.body.email), pw = String(q.body.password || '');
+  if (!okEmail(email)) return s.status(400).json({ error: 'Enter a valid email' });
+  if (pw.length < 6) return s.status(400).json({ error: 'Password must have at least 6 characters' });
+  if (await User.exists({ email })) return s.status(409).json({ error: 'This email already has an account. Log in instead.' });
+  s.json(session(await User.create({ email, name: String(q.body.name || email.split('@')[0]).slice(0, 40), pw: await hashPw(pw) })));
+}));
+app.post('/api/auth/login', limit(15), wrap(async (q, s) => {
+  const u = await User.findOne({ email: cleanEmail(q.body.email) });
+  if (!u || !u.pw || !(await checkPw(String(q.body.password || ''), u.pw))) return s.status(401).json({ error: 'Wrong email or password' });
+  s.json(session(u));
+}));
+app.post('/api/auth/google', limit(15), wrap(async (q, s) => {
+  const cid = process.env.GOOGLE_CLIENT_ID;
+  if (!cid) return s.status(501).json({ error: 'Google sign-in is not set up on this server (GOOGLE_CLIENT_ID)' });
+  const r = await fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(String(q.body.credential || ''))).catch(() => null);
+  const g = r && r.ok ? await r.json() : null;
+  if (!g || g.aud !== cid || String(g.email_verified) !== 'true') return s.status(401).json({ error: 'Google sign-in failed' });
+  const email = cleanEmail(g.email);
+  let u = await User.findOne({ $or: [{ googleId: g.sub }, { email }] });
+  if (!u) u = await User.create({ email, name: g.name || email.split('@')[0], googleId: g.sub });
+  else if (!u.googleId) { u.googleId = g.sub; await u.save(); }
+  s.json(session(u));
+}));
+
+/* everything the web app needs in ONE request */
+app.get('/api/me', needUser, wrap(async (q, s) => {
+  const [u, ds] = await Promise.all([User.findById(q.uid).lean(), Device.find({ owner: q.uid }).sort({ createdAt: 1 }).select('-keyHash').lean()]);
+  if (!u) return s.status(401).json({ error: 'Please log in again' });
+  s.json({ user: { email: u.email, name: u.name, lock: { mode: (u.lock || {}).mode || 'none', fp: !!(u.lock || {}).fp, set: !!lockOf(u) } }, groups: u.groups || [], devices: ds.map(pub) });
+}));
+app.get('/api/inventory', needUser, wrap(async (q, s) => {
+  const ds = await Device.find({ owner: q.uid }).select('devId inventory').lean(), out = {};
+  ds.forEach(d => { out[d.devId] = d.inventory || { apps: [], folders: [] }; });
+  s.json(out);
+}));
+app.put('/api/groups', needUser, limit(60), wrap(async (q, s) => {
+  const gs = (Array.isArray(q.body.groups) ? q.body.groups : []).slice(0, 50).map(g => ({ id: String(g.id || '').slice(0, 30), name: String(g.name || '').slice(0, 20), ids: (g.ids || []).map(String).slice(0, 200) })).filter(g => g.id && g.name);
+  await User.updateOne({ _id: q.uid }, { $set: { groups: gs } }); s.json({ ok: true });
+}));
+/* the code (PIN or password) people must type to open a locked app / folder / website; pushed to every device of the account */
+app.put('/api/lock-code', needUser, limit(30), wrap(async (q, s) => {
+  const mode = ['none', 'pin', 'password'].includes(q.body.mode) ? q.body.mode : 'none', code = String(q.body.code || '');
+  const u = await User.findById(q.uid); if (!u) return s.status(401).json({ error: 'Please log in again' });
+  if (mode === 'pin' && !/^\d{4,8}$/.test(code)) return s.status(400).json({ error: 'PIN must be 4 to 8 digits' });
+  if (mode === 'password' && code.length < 4) return s.status(400).json({ error: 'Password must have at least 4 characters' });
+  if (mode === 'none') u.lock = { mode: 'none', fp: false };
+  else { const salt = crypto.randomBytes(12).toString('hex'); u.lock = { mode, salt, hash: crypto.pbkdf2Sync(code, salt, LOCK_ITER, 32, 'sha256').toString('hex'), fp: !!q.body.fp }; }
+  await u.save();
+  (await Device.find({ owner: q.uid })).forEach(d => { const a = agents.get(d.devId); if (a) send(a, { t: 'policy', policy: policyOf(d, u) }); });
+  s.json({ ok: true });
+}));
+/* put a device that already exists (ID + secret key) into this account */
+app.post('/api/devices/claim', needUser, limit(30), wrap(async (q, s) => {
+  const d = await auth(q.body.id, q.body.key); if (!d) return s.status(401).json({ error: 'Wrong ID or secret key' });
+  if (d.owner && String(d.owner) !== String(q.uid)) return s.status(409).json({ error: 'This device already belongs to another account' });
+  d.owner = q.uid; await d.save(); await pushPolicy(d); s.json({ device: pub(d) });
+}));
+app.delete('/api/devices/:id', needUser, wrap(async (q, s) => {
+  const d = await find(q.params.id); if (!d || String(d.owner) !== String(q.uid)) return s.status(404).json({ error: 'Device not found' });
+  d.owner = undefined; await d.save(); await pushPolicy(d); s.json({ ok: true });
+}));
+/* lock / unlock ONE item (app, folder or website) on a chosen set of devices, in one request: set = { devId: true|false|null(remove) } */
+app.post('/api/lock', needUser, limit(120), wrap(async (q, s) => {
+  const kind = ['apps', 'folders', 'sites'].includes(q.body.kind) ? q.body.kind : null, n = String(q.body.n || '').trim().slice(0, 200), set = q.body.set || {};
+  if (!kind || !n) return s.status(400).json({ error: 'Missing item' });
+  const ids = Object.keys(set).slice(0, 100), ds = await Device.find({ owner: q.uid, devId: { $in: ids } });
+  await Promise.all(ds.map(async d => {
+    const list = (d.policy[kind] || []).filter(x => x.n.toLowerCase() !== n.toLowerCase()), v = set[d.devId];
+    if (v !== null) list.push({ n, on: !!v });
+    d.policy[kind] = list; d.markModified('policy'); await d.save(); await pushPolicy(d);
+  }));
+  s.json({ ok: true, changed: ds.length });
 }));
 
 app.post('/api/devices/check', limit(120), wrap(async (q, s) => {
@@ -65,8 +174,7 @@ app.put('/api/devices/:id/policy', limit(120), wrap(async (q, s) => {
   if (!d) return s.status(401).json({ error: 'Invalid ID or secret key' });
   const p = q.body.policy || {}, clean = a => (Array.isArray(a) ? a : []).slice(0, 200).map(x => ({ n: String(x && x.n || '').trim().slice(0, 200), on: !!(x && x.on) })).filter(x => x.n);
   d.policy = { apps: clean(p.apps), folders: clean(p.folders), sites: clean(p.sites) };
-  await d.save();
-  const a = agents.get(d.devId); if (a) send(a, { t: 'policy', policy: policyOf(d) });
+  await d.save(); await pushPolicy(d);
   s.json({ device: pub(d) });
 }));
 
@@ -92,12 +200,12 @@ function downloadPage(base, hasApk) {
 <style>:root{color-scheme:light dark;--b:#4f46e5}body{font:16px/1.5 system-ui,sans-serif;margin:0;padding:24px 16px;display:grid;place-items:center;min-height:100dvh}
 main{max-width:480px;width:100%}h1{margin:0 0 4px}a.btn{display:block;margin:10px 0;padding:14px;border-radius:12px;background:var(--b);color:#fff;text-align:center;text-decoration:none;font-weight:600}
 a.alt{background:transparent;color:var(--b);border:1px solid var(--b)}ol{padding-left:20px}small{opacity:.7}code{background:#8882;padding:1px 5px;border-radius:5px}</style></head><body><main>
-<h1>FreeLock</h1><p>Install the FreeLock app on this computer. It sets up Python by itself, then shows this device's <b>ID</b> and <b>Secret key</b>.</p>
+<h1>FreeLock</h1><p>Install the FreeLock app on this computer. It sets up Python by itself, then asks you to <b>log in</b> with your FreeLock account. After that this device appears in your account by itself.</p>
 <a class="btn" id="main" href="/download/freelock-setup.bat">Download for Windows</a>
 <a class="btn alt" href="/download/freelock-setup.command">Download for macOS</a>
 <a class="btn alt" href="/download/freelock-setup.sh">Download for Linux</a>
 ${hasApk ? '<a class="btn alt" id="apk" href="/download/FreeLock.apk">Download for Android (APK)</a>' : '<small>Android app: not uploaded on this server yet.</small>'}
-<ol><li>Open the downloaded file (Windows: double-click; macOS/Linux: <code>bash freelock-setup.sh</code>; Android: open the APK and allow "install unknown apps").</li><li>Wait 1-3 minutes. The FreeLock window opens.</li><li>Send the <b>Device ID</b> (and the <b>Secret key</b> if you want to allow direct access) to the person managing this device.</li></ol>
+<ol><li>Open the downloaded file (Windows: double-click; macOS/Linux: <code>bash freelock-setup.sh</code>; Android: open the APK and allow "install unknown apps").</li><li>Wait 1-3 minutes. The FreeLock window opens.</li><li>Log in with the same email and password (or Google) you use on the FreeLock website. Done: the device now shows in your account.</li></ol>
 <small>Server: ${base.replace(/[<>&"]/g, '')}</small></main>
 <script>var u=navigator.userAgent,m=document.getElementById('main'),k=document.getElementById('apk');if(/Android/.test(u)&&k){m.href=k.href;m.textContent=k.textContent;k.remove()}else if(/Mac/.test(u)){m.href='/download/freelock-setup.command';m.textContent='Download for macOS'}else if(/Linux/.test(u)&&!/Android/.test(u)){m.href='/download/freelock-setup.sh';m.textContent='Download for Linux'}</script></body></html>`;
 }
@@ -138,13 +246,14 @@ wss.on('connection', (ws, req) => {
         const m = JSON.parse(data); if (m.t !== 'auth' || !['agent', 'view'].includes(m.role)) return;
         let d, keyed = !!m.key;
         if (m.role === 'agent') d = await auth(m.id, m.key);
+        else if (m.token) { const uid = verify(m.token); d = uid ? await Device.findOne({ devId: normId(m.id), owner: uid }) : null; keyed = true; }   // logged-in owner
         else d = keyed ? await auth(m.id, m.key) : await find(m.id);      // viewer: key optional
         if (!d) { send(ws, { t: 'error', msg: keyed || m.role === 'agent' ? 'Invalid ID or secret key' : 'Unknown device ID' }); return ws.close(); }
         clearTimeout(timer); dev = d.devId; role = m.role; ws.keyed = keyed; ws.dev = dev;
         if (role === 'agent') {
           const old = agents.get(dev); if (old && old !== ws) old.close();
           agents.set(dev, ws); meta.set(dev, { approve: !!m.approve }); d.lastSeen = new Date(); d.lastIp = ws.ip; await d.save();
-          send(ws, { t: 'policy', policy: policyOf(d) });
+          send(ws, { t: 'policy', policy: policyOf(d, await ownerOf(d)) });
           tellAgent(dev);
           (viewers.get(dev) || []).forEach(v => { send(v, { t: 'agent', online: true }); ask(dev, v); });
         } else {
@@ -157,7 +266,12 @@ wss.on('connection', (ws, req) => {
       if (role === 'agent') {
         if (bin) { granted(dev).forEach(v => { if (v.bufferedAmount < 2e6) send(v, data, true); }); return; }
         const m = JSON.parse(data.toString());
-        if (m.t === 'answer') { const v = pend.get(m.rid); if (!v || v.dev !== dev) return; pend.delete(m.rid); v.rid = null; v.ok = !!m.ok; send(v, { t: 'consent', ok: v.ok, why: v.ok ? undefined : 'denied' }); tellAgent(dev); }
+        if (m.t === 'inventory') {
+          const apps = (Array.isArray(m.apps) ? m.apps : []).slice(0, 600).map(x => ({ n: String(x.n || '').slice(0, 80), p: String(x.p || '').slice(0, 120) })).filter(x => x.n);
+          const folders = (Array.isArray(m.folders) ? m.folders : []).slice(0, 300).map(x => String(x).slice(0, 200)).filter(Boolean);
+          await Device.updateOne({ devId: dev }, { $set: { inventory: { apps, folders } } });
+        }
+        else if (m.t === 'answer') { const v = pend.get(m.rid); if (!v || v.dev !== dev) return; pend.delete(m.rid); v.rid = null; v.ok = !!m.ok; send(v, { t: 'consent', ok: v.ok, why: v.ok ? undefined : 'denied' }); tellAgent(dev); }
         else if (m.t === 'cfg') meta.set(dev, { approve: !!m.approve });
         else if (m.t === 'end') { granted(dev).forEach(v => deny(v, 'ended')); tellAgent(dev); }
         else granted(dev).forEach(v => send(v, data.toString()));

@@ -4,35 +4,52 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 export const API = process.env.NEXT_PUBLIC_API || '';
 export const wsUrl = () => (API ? API.replace(/^http/, 'ws') : (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host) + '/ws';
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-const K = 'freelock.web.v1', EMPTY = { creds: [], groups: [], sel: [] };
+const TK = 'freelock.token', CK = 'freelock.cache.v2', SK = 'freelock.sel.v2';
 
-export async function api(p, body, method = 'POST') {
+/* ---- session: the login is saved once on this browser, so you are not asked again (90 days) ---- */
+export const getToken = () => { try { return localStorage.getItem(TK) || ''; } catch { return ''; } };
+export const setSession = s => { try { localStorage.setItem(TK, s.token); } catch {} };
+export const logout = () => { try { localStorage.removeItem(TK); localStorage.removeItem(CK); localStorage.removeItem(SK); } catch {} location.replace('/login/'); };
+
+export async function api(p, body, method) {
+  const tok = getToken();
   let r;
-  try { r = await fetch(API + '/api' + p, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
+  try { r = await fetch(API + '/api' + p, { method: method || (body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', ...(tok ? { Authorization: 'Bearer ' + tok } : {}) }, body: body ? JSON.stringify(body) : undefined }); }
   catch { throw new Error('Cannot reach the server'); }
   const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && tok && p !== '/auth/login') { logout(); throw new Error('Please log in again'); }
   if (!r.ok) throw new Error(j.error || 'Request failed');
   return j;
 }
 
-/* No login: this browser keeps the ID + secret key of every device you added; groups and selection live here too. */
+const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k) || ''); } catch { return d; } };
+
+/* Account workspace: devices come from the server (one request). The last answer is cached, so the screen appears instantly. */
 export function useWorkspace() {
-  const [s, setS] = useState(EMPTY), [ready, setReady] = useState(false), [list, setList] = useState([]), [err, setErr] = useState('');
-  useEffect(() => { try { setS({ ...EMPTY, ...JSON.parse(localStorage.getItem(K) || '{}') }); } catch {} setReady(true); }, []);
-  const set = useCallback(f => setS(p => { const n = typeof f === 'function' ? f(p) : f; try { localStorage.setItem(K, JSON.stringify(n)); } catch {} return n; }), []);
+  const [ready, setReady] = useState(false), [data, setData] = useState({ user: null, groups: [], devices: [] }), [selIds, setSelIds] = useState([]), [err, setErr] = useState('');
+  useEffect(() => {
+    if (!getToken()) { location.replace('/login/'); return; }
+    setData(read(CK, { user: null, groups: [], devices: [] })); setSelIds(read(SK, [])); setReady(true);
+  }, []);
   const refresh = useCallback(async () => {
-    if (!s.creds.length) { setList([]); return; }
-    try { setList((await api('/devices/check', { items: s.creds })).devices); setErr(''); } catch (e) { setErr(e.message); }
-  }, [s.creds]);
-  useEffect(() => { if (!ready) return; refresh(); const t = setInterval(refresh, 5000); return () => clearInterval(t); }, [ready, refresh]);
-  const sel = useMemo(() => { const v = s.sel.filter(id => list.some(d => d.devId === id)); return v.length ? v : list[0] ? [list[0].devId] : []; }, [s.sel, list]);
-  const keyOf = id => (s.creds.find(c => c.id === id) || {}).key;
-  const setSel = ids => set(p => ({ ...p, sel: ids }));
+    try { const j = await api('/me'); setData(j); setErr(''); try { localStorage.setItem(CK, JSON.stringify(j)); } catch {} } catch (e) { setErr(e.message); }
+  }, []);
+  useEffect(() => {
+    if (!ready) return;
+    refresh();
+    const t = setInterval(() => { if (!document.hidden) refresh(); }, 6000), v = () => { if (!document.hidden) refresh(); };
+    document.addEventListener('visibilitychange', v);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', v); };
+  }, [ready, refresh]);
+  const list = data.devices, groups = data.groups || [];
+  const sel = useMemo(() => { const v = selIds.filter(id => list.some(d => d.devId === id)); return v.length ? v : list[0] ? [list[0].devId] : []; }, [selIds, list]);
+  const setSel = ids => { setSelIds(ids); try { localStorage.setItem(SK, JSON.stringify(ids)); } catch {} };
   const toggleDev = id => { const n = sel.includes(id) ? sel.filter(x => x !== id) : [...sel, id]; if (n.length) setSel(n); };
   const toggleGroup = g => {
     const ids = g.ids.filter(i => list.some(d => d.devId === i)); if (!ids.length) return;
     const n = ids.every(i => sel.includes(i)) ? sel.filter(i => !ids.includes(i)) : [...new Set([...sel, ...ids])];
     if (n.length) setSel(n);
   };
-  return { s, set, ready, list, err, refresh, sel, keyOf, setSel, toggleDev, toggleGroup, selected: list.filter(d => sel.includes(d.devId)) };
+  const saveGroups = async gs => { setData(p => ({ ...p, groups: gs })); try { await api('/groups', { groups: gs }, 'PUT'); } catch (e) { setErr(e.message); } };
+  return { ready, user: data.user, list, groups, err, refresh, sel, setSel, toggleDev, toggleGroup, saveGroups, selected: list.filter(d => sel.includes(d.devId)) };
 }
