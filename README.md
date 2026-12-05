@@ -35,6 +35,17 @@ Manual run (developers): `pip install -r agent/requirements.txt && python agent/
 Set `PUBLIC_URL=https://your-app.onrender.com` on the server if the download scripts show a wrong address behind a proxy.
 Run the agent as Administrator/root if you want website blocking (it edits the hosts file).
 
+### Android app (phone as a managed device)
+Source: `android/` (Kotlin, no UI libraries). Same flow as the PC: it shows **Device ID** + **Secret key**; you add it in the web app.
+- **Build the APK without Android Studio:** push this folder to GitHub > Actions > *Build Android APK* > Run workflow > enter your server URL > download `FreeLock-apk` > save it as `agent/android/FreeLock.apk` and redeploy. `https://YOUR-SERVER/download` then offers it (Android phones get it as the main button).
+  Or open `android/` in Android Studio and run *Build > Build APK* (set `freelockServer=https://...` in `android/gradle.properties`).
+- On the phone: open the APK (allow "install unknown apps"), tap Start, then turn on **Accessibility > FreeLock** (needed for remote tap/type and app locking).
+- **Always on the phone's owner:** Android shows its own "Start now" screen-sharing dialog every session. This cannot be skipped, even with the secret key.
+- Remote control: tap/swipe/long-press/scroll/type, plus Back / Home / Recent buttons in the web Remote tab. App locking matches app name or package (`chrome`, `whatsapp`, `com.android.settings`). Website blocking is stored but **not enforced on Android yet**.
+
+### Using it from anywhere
+Everything goes through your server, so the manager and the device can be on different networks/countries; both only need internet. Phones and PCs can all manage each other through the web app (Chrome/Safari > Share > *Add to Home screen* installs it like an app).
+
 ## Free deployment
 1. MongoDB Atlas free M0 cluster, copy the connection string.
 2. Render (free Web Service) from your GitHub repo: Build `npm install && npm run build`, Start `npm start`, env `MONGODB_URI`.
@@ -47,6 +58,7 @@ Run the agent as Administrator/root if you want website blocking (it edits the h
 - Secret keys are stored hashed (SHA-256). Locking and policy changes always need the key; an ID alone can only send a connection request.
 
 ## Not included yet
-- Android/iOS agent (phones can manage the web app, but a phone cannot be the remote target until a native agent exists; it can speak the same protocol in `server/server.js`).
+- iOS agent (iOS does not allow remote control of the device by third-party apps). iPhones can still manage other devices through the web app.
+- Android: website blocking; folder locking.
 - Folder locking enforcement in the agent (policy is stored and delivered).
 - C/C++ (not needed for this version).

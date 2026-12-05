@@ -84,8 +84,10 @@ const installer = (name, type) => (q, s) => {
 app.get('/download/freelock-setup.bat', installer('freelock-setup.bat', 'application/octet-stream'));
 app.get('/download/freelock-setup.sh', installer('freelock-setup.sh', 'text/x-shellscript'));
 app.get('/download/freelock-setup.command', installer('freelock-setup.sh', 'application/octet-stream'));
-app.get('/download', (q, s) => s.type('html').send(downloadPage(baseUrl(q))));
-function downloadPage(base) {
+const APK = path.join(AGENT_DIR, 'android', 'FreeLock.apk');
+app.get('/download/FreeLock.apk', (q, s) => (fs.existsSync(APK) ? s.download(APK, 'FreeLock.apk') : s.status(404).type('text').send('The Android app is not uploaded yet. Build it (see README, "Android app") and put it at agent/android/FreeLock.apk.')));
+app.get('/download', (q, s) => s.type('html').send(downloadPage(baseUrl(q), fs.existsSync(APK))));
+function downloadPage(base, hasApk) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Download FreeLock</title>
 <style>:root{color-scheme:light dark;--b:#4f46e5}body{font:16px/1.5 system-ui,sans-serif;margin:0;padding:24px 16px;display:grid;place-items:center;min-height:100dvh}
 main{max-width:480px;width:100%}h1{margin:0 0 4px}a.btn{display:block;margin:10px 0;padding:14px;border-radius:12px;background:var(--b);color:#fff;text-align:center;text-decoration:none;font-weight:600}
@@ -94,9 +96,10 @@ a.alt{background:transparent;color:var(--b);border:1px solid var(--b)}ol{padding
 <a class="btn" id="main" href="/download/freelock-setup.bat">Download for Windows</a>
 <a class="btn alt" href="/download/freelock-setup.command">Download for macOS</a>
 <a class="btn alt" href="/download/freelock-setup.sh">Download for Linux</a>
-<ol><li>Open the downloaded file (Windows: double-click; macOS/Linux: <code>bash freelock-setup.sh</code>).</li><li>Wait 1-3 minutes. The FreeLock window opens.</li><li>Send the <b>Device ID</b> (and the <b>Secret key</b> if you want to allow direct access) to the person managing this device.</li></ol>
+${hasApk ? '<a class="btn alt" id="apk" href="/download/FreeLock.apk">Download for Android (APK)</a>' : '<small>Android app: not uploaded on this server yet.</small>'}
+<ol><li>Open the downloaded file (Windows: double-click; macOS/Linux: <code>bash freelock-setup.sh</code>; Android: open the APK and allow "install unknown apps").</li><li>Wait 1-3 minutes. The FreeLock window opens.</li><li>Send the <b>Device ID</b> (and the <b>Secret key</b> if you want to allow direct access) to the person managing this device.</li></ol>
 <small>Server: ${base.replace(/[<>&"]/g, '')}</small></main>
-<script>var u=navigator.userAgent,m=document.getElementById('main');if(/Mac/.test(u)){m.href='/download/freelock-setup.command';m.textContent='Download for macOS'}else if(/Linux/.test(u)&&!/Android/.test(u)){m.href='/download/freelock-setup.sh';m.textContent='Download for Linux'}</script></body></html>`;
+<script>var u=navigator.userAgent,m=document.getElementById('main'),k=document.getElementById('apk');if(/Android/.test(u)&&k){m.href=k.href;m.textContent=k.textContent;k.remove()}else if(/Mac/.test(u)){m.href='/download/freelock-setup.command';m.textContent='Download for macOS'}else if(/Linux/.test(u)&&!/Android/.test(u)){m.href='/download/freelock-setup.sh';m.textContent='Download for Linux'}</script></body></html>`;
 }
 
 const out = path.join(__dirname, '../web/out');

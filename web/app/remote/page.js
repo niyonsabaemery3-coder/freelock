@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Keyboard, Maximize2, Monitor, MonitorPlay, Smartphone, Square } from 'lucide-react';
+import { ArrowLeft, Circle, Keyboard, Maximize2, Monitor, MonitorPlay, Smartphone, Square, SquareStack } from 'lucide-react';
 import Shell from '../../components/Shell';
 import { Dot, Empty, btn, btn2, card } from '../../components/ui';
 import { useWorkspace, wsUrl } from '../../lib/store';
@@ -68,6 +68,8 @@ export default function Remote() {
             onKeyDown={e => keyEv(e, true)} onKeyUp={e => keyEv(e, false)} />
         </div>
         {live && <>
+          {dev && dev.type === 'phone' && <div className="mt-3 flex gap-2">
+            {[['back', 'Back', ArrowLeft], ['home', 'Home', Circle], ['recents', 'Recent apps', SquareStack]].map(([a, t, I]) => <button key={a} className={btn2 + ' flex-1'} onClick={() => send({ t: 'nav', a })}><I size={18} />{t}</button>)}</div>}
           <div className="mt-3 flex gap-2">
             <button className={btn2 + ' flex-1'} onClick={() => kb.current && kb.current.focus()}><Keyboard size={18} />Keyboard</button>
             <button className={btn2 + ' flex-1'} onClick={() => box.current && box.current.requestFullscreen && box.current.requestFullscreen()}><Maximize2 size={18} />Full screen</button>

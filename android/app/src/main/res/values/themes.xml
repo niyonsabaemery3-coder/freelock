@@ -1,0 +1,4 @@
+<resources>
+    <style name="Theme.FreeLock" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.FreeLock.Dialog" parent="android:Theme.Material.Light.Dialog.Alert" />
+</resources>

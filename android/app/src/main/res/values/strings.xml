@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">FreeLock</string>
+    <string name="a11y_desc">Lets the person you approved control this phone (tap, swipe, type) and lets FreeLock block apps you chose to lock.</string>
+</resources>
