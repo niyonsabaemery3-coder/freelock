@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Check, Folder, Globe, LayoutGrid, Lock, LockOpen, Monitor, Plus, Search, Smartphone, Trash2 } from 'lucide-react';
+import { Check, Clock, Folder, Globe, LayoutGrid, Lock, LockOpen, Monitor, Plus, Search, Smartphone, Trash2 } from 'lucide-react';
 import Shell from '../../components/Shell';
 import { Empty, Select, Sheet, btn, btn2, card, inp } from '../../components/ui';
 import { api, useWorkspace } from '../../lib/store';
@@ -72,6 +72,8 @@ function ItemSheet({ w, item, tab, onClose, onSave }) {
     const set = {}; cand.forEach(d => { const was = item.on.has(d.devId), now = pick.has(d.devId); if (was !== now || (item.fresh && now)) set[d.devId] = now; });
     if (Object.keys(set).length) await onSave(item, set); onClose();
   };
+  const [opened, setOpened] = useState(''), [oerr, setOerr] = useState('');
+  const openFor = async (d, minutes) => { setOerr(''); try { await api(`/devices/${d.devId}/allow`, { kind: tab, n: item.n, minutes }); setOpened(d.devId + minutes); } catch (e) { setOerr(e.message); } };
   const remove = async () => { const set = {}; w.list.forEach(d => { set[d.devId] = null; }); await onSave(item, set); onClose(); };
   return (
     <Sheet title={item.n} onClose={onClose}>
@@ -87,6 +89,15 @@ function ItemSheet({ w, item, tab, onClose, onSave }) {
             <Lock size={18} className={on ? 'text-brand' : 'text-muted opacity-40'} /></button>); })}
         {!cand.length && <p className="p-3 text-sm text-muted">No device has this yet.</p>}
       </div>
+      {!item.fresh && item.on.size > 0 && <div className="mb-3 rounded-2xl border border-line p-3">
+        <p className="mb-2 flex items-center gap-2 text-sm font-semibold"><Clock size={16} className="text-brand" />Open it for yourself (no code asked)</p>
+        {cand.filter(d => item.on.has(d.devId) && d.online).map(d => (
+          <div key={d.devId} className="mb-1.5 flex items-center gap-2"><span className="min-w-0 flex-1 truncate text-sm">{d.name}</span>
+            {[10, 60].map(m => <button key={m} onClick={() => openFor(d, m)} className={btn2 + ' h-9 px-3 text-sm'}>{opened === d.devId + m ? <Check size={16} /> : m === 60 ? '1 hour' : '10 min'}</button>)}</div>))}
+        {!cand.some(d => item.on.has(d.devId) && d.online) && <p className="text-sm text-muted">The devices that lock it are offline.</p>}
+        {oerr && <p role="alert" className="mt-1 text-sm text-danger">{oerr}</p>}
+        <p className="mt-1 text-xs text-muted">After that time it locks again by itself.</p>
+      </div>}
       <button className={btn + ' w-full'} onClick={apply}><Lock size={18} />Apply to {pick.size} device{pick.size === 1 ? '' : 's'}</button>
       {!item.fresh && <button className={btn2 + ' mt-2 w-full text-danger'} onClick={remove}><Trash2 size={18} />Remove from lock list</button>}
     </Sheet>

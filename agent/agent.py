@@ -80,7 +80,7 @@ def apply_sites(sites):
         if a != -1:
             b = txt.find(END, a); txt = txt[:a] + (txt[b + len(END):] if b != -1 else '')
         txt = txt.rstrip() + '\n'
-        on = [s['n'] for s in sites if s['on']]
+        on = [s['n'] for s in sites if s['on'] and not temp_on('sites', s['n'])]
         if on:
             txt += BEGIN + '\n' + ''.join('0.0.0.0 %s\n0.0.0.0 www.%s\n' % (d, d) for d in on) + END + '\n'
         open(HOSTS, 'w').write(txt)
@@ -90,6 +90,10 @@ def apply_sites(sites):
 
 FSTATE = os.path.expanduser('~/.freelock-folders.json')
 ALLOWED = set()
+TEMP = {}          # (kind, name) -> time until the manager opened it
+
+
+def temp_on(kind, n): return TEMP.get((kind, n.lower()), 0) > time.time()
 
 
 def folder_path(n):
@@ -114,7 +118,7 @@ def unlock_folder(path, st):
 def apply_folders(folders):
     try: st = json.load(open(FSTATE))
     except (OSError, ValueError): st = {'on': [], 'modes': {}}
-    want = {folder_path(f['n']) for f in folders if f['on']}; have = set(st['on'])
+    want = {folder_path(f['n']) for f in folders if f['on'] and not temp_on('folders', f['n'])}; have = set(st['on'])
     for p in want - have:
         try: lock_folder(p, st['modes'])
         except Exception as e: print('Folder lock failed:', p, e)
@@ -140,9 +144,12 @@ def procs_named(name):
 
 async def guard(core):
     """A locked app that starts is paused at once. With a lock code set, a window asks for it: right code = it continues, otherwise it is closed."""
-    me, asking = os.getpid(), set()
+    me, asking, prev = os.getpid(), set(), ()
     while True:
-        names = {a['n'].lower().removesuffix('.exe') for a in POLICY['apps'] if a['on']}
+        sig = tuple(sorted(k for k, v in TEMP.items() if v > time.time()))
+        if sig != prev:                       # a manager "open for a while" started or ended: apply websites + folders again
+            prev = sig; apply_sites(POLICY['sites']); threading.Thread(target=apply_folders, args=(POLICY['folders'],), daemon=True).start()
+        names = {a['n'].lower().removesuffix('.exe') for a in POLICY['apps'] if a['on'] and not temp_on('apps', a['n'])}
         running = set()
         for n in names:
             for p in procs_named(n):
@@ -286,6 +293,24 @@ class Core:
         if ok: ALLOWED.add(name)
         asking.discard(name)
 
+    def do_fs(self, m):
+        path, out = m.get('path') or '', {'t': 'fsr', 'rid': m.get('rid'), 'path': m.get('path') or ''}
+        try:
+            if not path:
+                import string
+                roots = [d + ':\\' for d in string.ascii_uppercase if os.path.exists(d + ':\\')] if os.name == 'nt' else [os.path.expanduser('~'), '/']
+                out['items'] = [{'n': r, 'd': True, 's': 0} for r in roots]
+            else:
+                items = []
+                with os.scandir(path) as it:
+                    for e in it:
+                        try: d = e.is_dir(); items.append({'n': e.name, 'd': d, 's': 0 if d else e.stat().st_size})
+                        except OSError: items.append({'n': e.name, 'd': False, 's': 0})
+                        if len(items) >= 500: break
+                items.sort(key=lambda x: (not x['d'], x['n'].lower())); out['items'] = items
+        except Exception as e: out['err'] = str(e)[:100]
+        self._send(out)
+
     async def send_inventory(self, ws):
         while True:
             await ws.send(json.dumps(await asyncio.to_thread(inventory)))
@@ -325,6 +350,8 @@ class Core:
                             elif t == 'viewers':
                                 st['n'] = m['n']
                                 self.ui.emit('state', 'busy' if m['n'] else 'online', ('Connected: %s' % ', '.join(m.get('ips') or ['someone'])) if m['n'] else 'Online - ready for connections', m['n'], m.get('ips') or [])
+                            elif t == 'allow': TEMP[(m['kind'], str(m['n']).lower())] = time.time() + int(m['secs'])
+                            elif t == 'fs': threading.Thread(target=self.do_fs, args=(m,), daemon=True).start()
                             elif t == 'request': self.ui.emit('request', m['rid'], m.get('ip', '?'), bool(m.get('keyed')))
                             elif t == 'cancel': self.ui.emit('cancel', m['rid'])
                             elif t == 'error': self.ui.emit('state', 'error', m['msg'], 0, []); print(m['msg']); return

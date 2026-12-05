@@ -30,6 +30,7 @@ class ControlService : AccessibilityService() {
     private var dx = 0f; private var dy = 0f; private var dt = 0L
     private val labels = HashMap<String, String>()
     private var overlay: LockOverlay? = null
+    private val temp = HashMap<String, Long>()         // "kind|name" -> time until the manager opened it
     private val allowed = HashMap<String, Long>()      // item -> time until it stays open after the right code
     private var current = ""
     private var lastScan = 0L
@@ -51,7 +52,7 @@ class ControlService : AccessibilityService() {
 
     fun policyChanged() {
         rules = runCatching { JSONObject(Prefs.policy(this)) }.getOrDefault(JSONObject()); labels.clear()
-        main.post { if (current.isNotEmpty() && isBlockedApp(current) && !isOpen(current)) lockScreen(label(current).ifEmpty { current }, current) }   // an app that is open right now gets locked at once
+        main.post { if (current.isNotEmpty() && needsLock(current)) lockScreen(label(current).ifEmpty { current }, current) }   // an app that is open right now gets locked at once
     }
 
     // ---------- locking ----------
@@ -59,6 +60,15 @@ class ControlService : AccessibilityService() {
         val a = rules.optJSONArray(kind) ?: return emptyList()
         return (0 until a.length()).mapNotNull { a.optJSONObject(it) }.filter { it.optBoolean("on") }.map { it.optString("n").trim() }.filter { it.isNotEmpty() }
     }
+
+    /** The manager opens an item for a while (from the website): no code asked on this phone. */
+    fun allow(kind: String, n: String, secs: Long) { temp["$kind|${n.lowercase()}"] = System.currentTimeMillis() + secs * 1000; main.post { overlay?.hide() } }
+    private fun tempOpen(kind: String, name: String) = (temp["$kind|${name.lowercase()}"] ?: 0L) > System.currentTimeMillis()
+    private fun tempApp(pkg: String): Boolean {
+        val now = System.currentTimeMillis(); val p = pkg.lowercase()
+        return temp.any { (k, until) -> until > now && k.startsWith("apps|") && k.removePrefix("apps|").removeSuffix(".exe").let { n -> p == n || label(pkg) == n || (!n.contains('.') && p.split('.').contains(n)) } }
+    }
+    private fun needsLock(pkg: String) = isBlockedApp(pkg) && !isOpen(pkg) && !tempApp(pkg)
 
     private fun isOpen(key: String) = (allowed[key] ?: 0L) > System.currentTimeMillis()
 
@@ -71,13 +81,13 @@ class ControlService : AccessibilityService() {
                 if (current.isNotEmpty()) allowed.keys.filter { it == current || it.startsWith("$current|") }.forEach { allowed[it] = System.currentTimeMillis() + 15_000 }
                 current = pkg
             }
-            if (isBlockedApp(pkg) && !isOpen(pkg)) lockScreen(label(pkg).ifEmpty { pkg }, pkg)
+            if (needsLock(pkg)) lockScreen(label(pkg).ifEmpty { pkg }, pkg)
             else scan(pkg, true)
         } else if (e.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             val now = SystemClock.uptimeMillis()
             if (now - lastScan < 600) return
             lastScan = now
-            if (isBlockedApp(pkg) && !isOpen(pkg)) lockScreen(label(pkg).ifEmpty { pkg }, pkg) else scan(pkg, false)
+            if (needsLock(pkg)) lockScreen(label(pkg).ifEmpty { pkg }, pkg) else scan(pkg, false)
         }
     }
 
@@ -111,14 +121,14 @@ class ControlService : AccessibilityService() {
         if (isBrowser && sites.isNotEmpty()) {
             val url = findUrl(root)?.lowercase()
             if (url != null) sites.firstOrNull { url.contains(it.lowercase()) }?.let { s ->
-                if (!isOpen("$pkg|site:$s")) lockScreen(s, "$pkg|site:$s")
+                if (!isOpen("$pkg|site:$s") && !tempOpen("sites", s)) lockScreen(s, "$pkg|site:$s")
                 return
             }
         }
         if (isFiles && folders.isNotEmpty()) {
             val names = folders.associateBy { it.replace('\\', '/').trimEnd('/').substringAfterLast('/').lowercase() }
             val hit = findText(root) { t -> names.containsKey(t.lowercase()) }
-            if (hit != null) { val f = names[hit.lowercase()]!!; if (!isOpen("$pkg|dir:$f")) lockScreen(f, "$pkg|dir:$f") }
+            if (hit != null) { val f = names[hit.lowercase()]!!; if (!isOpen("$pkg|dir:$f") && !tempOpen("folders", f)) lockScreen(f, "$pkg|dir:$f") }
         }
     }
 

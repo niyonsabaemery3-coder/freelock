@@ -24,7 +24,9 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString.Companion.toByteString
+import org.json.JSONArray
 import org.json.JSONObject
+import android.os.Environment
 import java.util.concurrent.TimeUnit
 
 /** Keeps the phone connected to the FreeLock server, receives requests, relays screen + control.
@@ -142,9 +144,23 @@ class FreeLockService : Service() {
                 getSystemService(NotificationManager::class.java).cancel(10)
                 sendBroadcast(Intent(ACTION_CANCEL).setPackage(packageName).putExtra("rid", m.optString("rid")))
             }
+            "fs" -> { val rid = m.optString("rid"); val p = m.optString("path"); Thread { runCatching { ws?.send(listDir(rid, p).toString()) } }.start() }
+            "allow" -> ControlService.instance?.allow(m.optString("kind"), m.optString("n"), m.optLong("secs"))
             "error" -> { stopped = true; State.update(m.optString("msg", "Error"), 0) }
             else -> ControlService.instance?.handle(m)
         }
+    }
+
+    /** Storage browser for the manager: lists one folder of this phone (needs the Storage access permission). */
+    private fun listDir(rid: String, path: String): JSONObject {
+        val dir = java.io.File(if (path.isEmpty()) Environment.getExternalStorageDirectory().absolutePath else path)
+        val out = JSONObject().put("t", "fsr").put("rid", rid).put("path", dir.absolutePath)
+        val files = dir.listFiles()
+        val arr = JSONArray()
+        if (files == null) out.put("err", "Cannot open this folder. Turn on Storage access in the FreeLock app on the phone.")
+        else files.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })).take(500)
+            .forEach { arr.put(JSONObject().put("n", it.name).put("d", it.isDirectory).put("s", if (it.isDirectory) 0L else it.length())) }
+        return out.put("items", arr)
     }
 
     private fun notifyAction(id: Int, title: String, text: String, i: Intent) {

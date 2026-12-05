@@ -1,9 +1,9 @@
 'use client';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Lock, MonitorPlay, MonitorSmartphone, Settings, ShieldCheck } from 'lucide-react';
+import { FolderOpen, Lock, MonitorPlay, MonitorSmartphone, Settings, ShieldCheck } from 'lucide-react';
 
-const NAV = [['/', 'Devices', MonitorSmartphone], ['/lock/', 'Lock', Lock], ['/remote/', 'Remote', MonitorPlay], ['/settings/', 'Settings', Settings]];
+const NAV = [['/', 'Devices', MonitorSmartphone], ['/lock/', 'Lock', Lock], ['/explore/', 'Explore', FolderOpen], ['/remote/', 'Remote', MonitorPlay], ['/settings/', 'Settings', Settings]];
 
 export default function Shell({ title, right, err, children }) {
   const p = usePathname() || '/', on = h => (h === '/' ? p === '/' : p.startsWith(h));
@@ -23,7 +23,7 @@ export default function Shell({ title, right, err, children }) {
           {children}
         </main>
       </div>
-      <nav className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t border-line bg-surf pb-[env(safe-area-inset-bottom)] md:hidden">
+      <nav className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t border-line bg-surf pb-[env(safe-area-inset-bottom)] md:hidden">
         {NAV.map(([h, t, I]) => <Link key={h} href={h} aria-current={on(h) ? 'page' : undefined}
           className={`flex h-16 flex-col items-center justify-center gap-0.5 text-xs font-semibold ${on(h) ? 'text-brand' : 'text-muted'}`}><I size={22} />{t}</Link>)}
       </nav>

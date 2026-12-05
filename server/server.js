@@ -179,6 +179,27 @@ app.put('/api/devices/:id/policy', limit(120), wrap(async (q, s) => {
 }));
 
 
+/* ---------- manager tools: browse a device's storage, open a locked item for a while ---------- */
+const fsPend = new Map();
+const ownedOnline = async (q, s) => {
+  const d = await find(q.params.id); if (!d || String(d.owner) !== String(q.uid)) { s.status(404).json({ error: 'Device not found' }); return null; }
+  const a = agents.get(d.devId); if (!a) { s.status(409).json({ error: 'This device is offline' }); return null; }
+  return a;
+};
+app.post('/api/devices/:id/fs', needUser, limit(240), wrap(async (q, s) => {
+  const a = await ownedOnline(q, s); if (!a) return;
+  const rid = rnd(8), dev = normId(q.params.id);
+  fsPend.set(rid, { dev, res: s, t: setTimeout(() => { if (fsPend.delete(rid)) s.status(504).json({ error: 'The device did not answer' }); }, 12000) });
+  send(a, { t: 'fs', rid, path: String(q.body.path || '').slice(0, 500) });
+}));
+app.post('/api/devices/:id/allow', needUser, limit(120), wrap(async (q, s) => {
+  const a = await ownedOnline(q, s); if (!a) return;
+  const kind = ['apps', 'folders', 'sites'].includes(q.body.kind) ? q.body.kind : null, n = String(q.body.n || '').trim().slice(0, 200);
+  if (!kind || !n) return s.status(400).json({ error: 'Missing item' });
+  send(a, { t: 'allow', kind, n, secs: Math.min(1440, Math.max(1, Number(q.body.minutes) || 10)) * 60 });
+  s.json({ ok: true });
+}));
+
 /* ---------- agent download (the link you give to a person) ---------- */
 const AGENT_DIR = path.join(__dirname, '../agent');
 const baseUrl = q => (process.env.PUBLIC_URL || (q.protocol + '://' + q.get('host'))).replace(/\/$/, '');
@@ -271,6 +292,7 @@ wss.on('connection', (ws, req) => {
           const folders = (Array.isArray(m.folders) ? m.folders : []).slice(0, 300).map(x => String(x).slice(0, 200)).filter(Boolean);
           await Device.updateOne({ devId: dev }, { $set: { inventory: { apps, folders } } });
         }
+        else if (m.t === 'fsr') { const p = fsPend.get(m.rid); if (p && p.dev === dev) { clearTimeout(p.t); fsPend.delete(m.rid); p.res.json({ path: m.path || '', items: (m.items || []).slice(0, 500), err: m.err }); } }
         else if (m.t === 'answer') { const v = pend.get(m.rid); if (!v || v.dev !== dev) return; pend.delete(m.rid); v.rid = null; v.ok = !!m.ok; send(v, { t: 'consent', ok: v.ok, why: v.ok ? undefined : 'denied' }); tellAgent(dev); }
         else if (m.t === 'cfg') meta.set(dev, { approve: !!m.approve });
         else if (m.t === 'end') { granted(dev).forEach(v => deny(v, 'ended')); tellAgent(dev); }
