@@ -130,7 +130,10 @@ class FreeLockService : Service() {
             if (on) {
                 if (wake == null) wake = (getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "freelock:session").apply { setReferenceCounted(false) }
                 wake?.acquire(30 * 60_000L)
-            } else if (wake?.isHeld == true) wake?.release()
+            } else if (wake?.isHeld == true) {
+                wake?.release()
+            }
+            Unit
         }
     }
 

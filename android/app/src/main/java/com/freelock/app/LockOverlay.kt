@@ -44,8 +44,8 @@ class LockOverlay(private val svc: AccessibilityService) {
         }
         box.addView(tv("\uD83D\uDD12", 44f, "#FFFFFF"))
         box.addView(tv(title, 22f, "#FFFFFF", true).apply { setPadding(0, dp(8), 0, dp(4)) })
-        val hint = tv(if (cfg == null) "Locked by FreeLock. Ask the person who manages this phone." else if (mode == "pin") "Enter your PIN" else if (mode == "pattern") "Draw your pattern" else "Enter your password", 15f, "#A3AEC6")
-        box.addView(hint)
+        val hintTv = tv(if (cfg == null) "Locked by FreeLock. Ask the person who manages this phone." else if (mode == "pin") "Enter your PIN" else if (mode == "pattern") "Draw your pattern" else "Enter your password", 15f, "#A3AEC6")
+        box.addView(hintTv)
         val err = tv("", 14f, "#FF7A7A").apply { setPadding(0, dp(6), 0, dp(6)) }
 
         fun ok() { cancel?.cancel(); hide(); onUnlocked() }
