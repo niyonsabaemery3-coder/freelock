@@ -37,9 +37,11 @@ Environment variables on the server:
 4. **Lock tab > Apps / Folders / Websites**: you see every app and folder found on ALL your devices. Tap *WhatsApp* > you get the list of devices that have it > tick the ones to lock > *Apply*. Closing WhatsApp on all of them = tick all.
 5. When someone opens a locked app on a phone, a lock screen asks for the code (or fingerprint). On a PC the app is paused and a window asks for the code; wrong code or Cancel = the app is closed.
 6. **Remote tab**: open any of your devices from anywhere (no second approval needed for your own account, unless the device owner switched on *Always ask*).
+7. **Share invite**: open a device's details in *Devices* and share its invite link (device ID and type only). The recipient can request a connection, but the device must accept it before screen or control access is granted. The secret key is never shared.
 
 ## IT admins: let someone manage your devices without giving them your account
 - **Settings > IT admins** (owner only): add a person by their email (their own FreeLock login - they sign up or log in as usual) and choose what they may do: **Lock** (lock/unlock apps, folders, websites, rescan) and/or **Remote access** (view/control a screen, open apps). They never see or change your lock code, your other admins, or add/remove devices.
+- The desktop agent's **Share admin** button opens Settings with `niyonsabaemery3@gmail.com` and both permissions prefilled. The account owner must review and confirm; the shortcut does not grant access by itself.
 - That person logs in to FreeLock with their own account. If they manage more than one account (their own plus any they were added to), an **account switcher** appears at the top of every page; they pick which one to work in. Every screen (Devices, Lock, Remote, Explore) then shows only what their permission allows - the Lock or Remote tab itself is hidden if they were not given that permission.
 - Nothing here bypasses a device owner's own control: the owner can remove an admin's access at any time, and an admin only ever uses the normal lock/remote features already described above - never a way to read someone's app data, messages or passwords.
 

@@ -1,6 +1,6 @@
 'use client';
 import { useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Copy, Download, KeyRound, Minus, Monitor, MonitorPlay, Pencil, Plus, Search, Smartphone, Trash2, Users } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Copy, Download, KeyRound, Minus, Monitor, MonitorPlay, Pencil, Plus, Search, Share2, Smartphone, Trash2, Users } from 'lucide-react';
 import Shell from '../components/Shell';
 import { Dot, Empty, Select, Sheet, btn, btn2, card, inp } from '../components/ui';
 import { api, uid, useWorkspace } from '../lib/store';
@@ -153,14 +153,31 @@ function GroupSheet({ w, id, onClose }) {
 }
 
 function CredSheet({ w, id, onClose }) {
-  const d = w.list.find(x => x.devId === id), [done, setDone] = useState('');
+  const d = w.list.find(x => x.devId === id), [done, setDone] = useState(''), [shareErr, setShareErr] = useState('');
   if (!d) return null;
   const copy = t => { try { navigator.clipboard.writeText(t); setDone('id'); setTimeout(() => setDone(''), 1500); } catch {} };
+  const share = async () => {
+    setShareErr('');
+    const url = new URL('/remote', window.location.origin);
+    url.searchParams.set('invite', d.devId);
+    url.searchParams.set('type', d.type);
+    try {
+      if (navigator.share) await navigator.share({ title: 'FreeLock device invite', text: 'Request access to this device. Its owner must accept before access is granted.', url: url.toString() });
+      else if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(url.toString());
+      else { setShareErr('Sharing is not supported in this browser.'); return; }
+      setDone('share'); setTimeout(() => setDone(''), 1500);
+    } catch (e) {
+      if (e.name !== 'AbortError') setShareErr('Could not share the invitation: ' + e.message);
+    }
+  };
   return (
     <Sheet title={d.name} onClose={onClose}>
       <p className="mb-1 text-sm font-semibold">Device ID</p>
       <div className="mb-3 flex gap-2"><code className="flex h-11 min-w-0 flex-1 items-center truncate rounded-xl border border-line px-3 font-mono">{d.devId}</code>
         <button className={btn2 + ' px-3'} aria-label="Copy Device ID" onClick={() => copy(d.devId)}>{done ? <Check size={18} /> : <Copy size={18} />}</button></div>
+      <button className={btn2 + ' w-full'} onClick={share}>{done === 'share' ? <Check size={18} /> : <Share2 size={18} />}Share invite</button>
+      <p className="mt-2 text-xs text-muted">The invite shares the device ID and type, never the secret key. The device must accept the request before access is granted.</p>
+      {shareErr && <p role="alert" className="mt-2 text-sm text-danger">{shareErr}</p>}
       <p className="mb-3 text-sm text-muted">{d.type === 'phone' ? 'Phone' : 'Computer'} · {d.online ? 'online' : 'offline'} · {d.nApps || 0} apps and {d.nFolders || 0} folders known</p>
       {(w.scope || {}).perms?.settings !== false && <button className={btn2 + ' mt-2 w-full text-danger'} onClick={async () => { await api('/devices/' + d.devId, null, 'DELETE'); w.setSel(w.sel.filter(x => x !== id)); await w.refresh(); onClose(); }}><Trash2 size={18} />Remove from my account</button>}
     </Sheet>

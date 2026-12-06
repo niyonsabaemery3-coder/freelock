@@ -12,10 +12,23 @@ const MSG = {
 };
 
 export default function Remote() {
-  const w = useWorkspace(), [id, setId] = useState(null), [st, setSt] = useState('idle');
+  const w = useWorkspace({ requireAuth: false }), [id, setId] = useState(null), [st, setSt] = useState('idle');
   const cv = useRef(null), box = useRef(null), ws = useRef(null), kb = useRef(null), last = useRef(0), frame = useRef({ busy: false, next: null });
   const autoConnect = useRef('');
+  const [inviteId, setInviteId] = useState(null), [inviteType, setInviteType] = useState('shared'), [inviteError, setInviteError] = useState('');
   const [note, setNote] = useState(''), [rec, setRec] = useState(false), [secs, setSecs] = useState(0), recorder = useRef(null), chunks = useRef([]), tick = useRef(null), recName = useRef('screen');
+
+  useEffect(() => {
+    const invite = new URLSearchParams(window.location.search).get('invite');
+    if (invite) {
+      const normalized = invite.trim().toUpperCase();
+      if (/^FL-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(normalized)) {
+        setInviteId(normalized);
+        setInviteType(new URLSearchParams(window.location.search).get('type') === 'phone' ? 'phone' : 'desktop');
+      }
+      else setInviteError('This invitation link is invalid.');
+    } else if (!getToken()) window.location.replace('/login/');
+  }, []);
 
   /* ---- screen recording: what is on the canvas is saved as a video file in this browser ---- */
   const stopRec = useCallback(() => { const r = recorder.current; recorder.current = null; clearInterval(tick.current); setRec(false); if (r && r.state !== 'inactive') r.stop(); }, []);
@@ -34,10 +47,14 @@ export default function Remote() {
   const stop = useCallback(() => { stopRec(); const s = ws.current; ws.current = null; if (s) s.close(); setSt('idle'); }, [stopRec]);
   useEffect(() => stop, [stop]);
 
-  const connect = useCallback(dId => {
+  const connect = useCallback((dId, requestOnly = false) => {
     stop(); setId(dId); setSt('connecting');
     const sock = new WebSocket(wsUrl()); ws.current = sock; frame.current = { busy: false, next: null };
-    sock.onopen = () => sock.send(JSON.stringify({ t: 'auth', role: 'view', id: dId, token: getToken(), as: getAs() || undefined }));
+    sock.onopen = () => {
+      const auth = { t: 'auth', role: 'view', id: dId };
+      if (!requestOnly) { auth.token = getToken(); auth.as = getAs() || undefined; }
+      sock.send(JSON.stringify(auth));
+    };
     /* Only the NEWEST picture is drawn: if frames arrive faster than they can be shown, the old ones are skipped (still acknowledged), so the screen is never behind. */
     const draw = async () => {
       const f = frame.current; if (f.busy) return; f.busy = true;
@@ -71,21 +88,28 @@ export default function Remote() {
     sock.onclose = () => { if (ws.current === sock) { ws.current = null; setSt(s => (s === 'error' || s === 'denied' ? s : 'idle')); } };
   }, [stop]);
   useEffect(() => {
+    if (inviteId) return;
     const requested = new URLSearchParams(window.location.search).get('device');
     if (!requested || autoConnect.current === requested || !w.list.some(d => d.devId === requested)) return;
     autoConnect.current = requested;
     connect(requested);
-  }, [connect, w.list]);
+  }, [connect, inviteId, w.list]);
 
   const send = m => { const s = ws.current; if (s && s.readyState === 1) s.send(JSON.stringify(m)); };
   const pos = e => { const r = cv.current.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }; };
-  const live = st === 'live', dev = w.list.find(d => d.devId === id), rec_ = useRef(false);
+  const live = st === 'live', dev = inviteId ? { devId: inviteId, name: 'Shared device', type: inviteType } : w.list.find(d => d.devId === id), rec_ = useRef(false);
   rec_.current = rec; recName.current = (dev && dev.name || 'screen').replace(/[^\w-]+/g, '_');
 
   const keyEv = (e, down) => { if (!live) return; e.preventDefault(); send({ t: 'key', k: e.key, down }); };
   return (
-    <Shell title="Remote" err={w.err}>
-      {!w.list.length ? <Empty icon={MonitorPlay} text="Add a device first (Devices tab)" /> : <>
+    <Shell title={inviteId ? 'Shared device' : 'Remote'} err={w.err || inviteError} publicAccess={!!inviteId || !!inviteError}>
+      {inviteId ? <div className={card + ' mb-3 p-4'}>
+        <p className="font-semibold">Request access to a FreeLock device</p>
+        <p className="mt-1 text-sm text-muted">Device ID: <code>{inviteId}</code>. The device owner must accept before you can view or control it.</p>
+        <button className={btn + ' mt-3 w-full'} disabled={['connecting', 'waiting', 'live'].includes(st)} onClick={() => connect(inviteId, true)}>
+          <MonitorPlay size={18} />{st === 'waiting' ? 'Waiting for Accept...' : st === 'live' ? 'Connected' : 'Request connection'}
+        </button>
+      </div> : !w.list.length ? <Empty icon={MonitorPlay} text="Add a device first (Devices tab)" /> : <>
         <div className={card + ' mb-3 divide-y divide-line'}>
           {w.list.map(d => (
             <button key={d.devId} disabled={!d.online && id !== d.devId} onClick={() => (id === d.devId && st !== 'idle' ? stop() : connect(d.devId))}
@@ -95,10 +119,9 @@ export default function Remote() {
               <span className="text-sm font-semibold text-brand">{id === d.devId && st !== 'idle' ? 'Disconnect' : 'Connect'}</span>
             </button>))}
         </div>
-
-        {MSG[st] && <p role="status" className="mb-3 rounded-xl bg-soft px-3 py-2 text-sm">{MSG[st]}</p>}
-
-        <div ref={box} className={live ? 'relative rounded-2xl border border-line bg-black p-1' : 'hidden'}>
+      </>}
+      {MSG[st] && <p role="status" className="mb-3 rounded-xl bg-soft px-3 py-2 text-sm">{MSG[st]}</p>}
+      <div ref={box} className={live ? 'relative rounded-2xl border border-line bg-black p-1' : 'hidden'}>
           {live && typeof MediaRecorder !== 'undefined' && <div className="absolute right-3 top-3 z-10 flex items-center gap-2 rounded-full bg-black/60 py-1 pl-3 pr-1 text-white">
             {rec && <span role="status" className="flex items-center gap-1.5 text-xs font-semibold tabular-nums"><span className="h-2 w-2 animate-pulse rounded-full bg-red-500" />{String(Math.floor(secs / 60)).padStart(2, '0')}:{String(secs % 60).padStart(2, '0')}</span>}
             <button onClick={rec ? stopRec : startRec} aria-label={rec ? 'Stop recording and save' : 'Record this screen'} title={rec ? 'Stop and save the video' : 'Record this screen'} className="grid h-8 w-8 place-items-center rounded-full hover:bg-white/20">{rec ? <Square size={16} className="fill-red-500 text-red-500" /> : <Video size={18} />}</button></div>}
@@ -118,10 +141,9 @@ export default function Remote() {
             <button className={btn + ' flex-1 !bg-danger'} onClick={stop}><Square size={16} />Stop</button></div>
           <input ref={kb} aria-label="Type on remote device" autoCapitalize="off" autoComplete="off" className="absolute -left-[999px] opacity-0" value=""
             onChange={e => send({ t: 'type', text: e.target.value })} onKeyDown={e => { if (['Enter', 'Backspace'].includes(e.key)) { send({ t: 'key', k: e.key, down: true }); send({ t: 'key', k: e.key, down: false }); } }} />
-          {dev && <LaunchPanel dev={dev} send={send} note={note} />}
+          {dev && !inviteId && <LaunchPanel dev={dev} send={send} note={note} />}
           <p className="mt-2 px-1 text-xs text-muted">Click or tap the screen to control it. The person at the device can end the session at any time.</p>
         </>}
-      </>}
     </Shell>
   );
 }

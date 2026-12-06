@@ -30,17 +30,24 @@ export async function api(p, body, method) {
 const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k) || ''); } catch { return d; } };
 
 /* Account workspace: devices come from the server (one request). The last answer is cached, so the screen appears instantly. */
-export function useWorkspace() {
+export function useWorkspace({ requireAuth = true } = {}) {
   const [ready, setReady] = useState(false), [data, setData] = useState({ user: null, global: {}, groups: [], devices: [] }), [selIds, setSelIds] = useState([]), [err, setErr] = useState('');
   useEffect(() => {
-    if (!getToken()) { location.replace('/login/'); return; }
+    if (!getToken()) {
+      if (requireAuth) {
+        const next = encodeURIComponent(location.pathname + location.search + location.hash);
+        location.replace('/login/?next=' + next);
+        return;
+      }
+      setReady(true); return;
+    }
     setData(read(CK, { user: null, groups: [], devices: [] })); setSelIds(read(SK, [])); setReady(true);
-  }, []);
+  }, [requireAuth]);
   const refresh = useCallback(async () => {
     try { const j = await api('/me'); setData(j); setErr(''); try { localStorage.setItem(CK, JSON.stringify(j)); } catch {} } catch (e) { setErr(e.message); }
   }, []);
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || !getToken()) return;
     refresh();
     const t = setInterval(() => { if (!document.hidden) refresh(); }, 6000), v = () => { if (!document.hidden) refresh(); };
     document.addEventListener('visibilitychange', v);
