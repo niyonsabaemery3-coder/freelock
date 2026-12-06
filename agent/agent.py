@@ -750,38 +750,153 @@ class Gui:
     can_prompt = True
     BRAND, BG, INK, MUTED = '#4f46e5', '#f8fafc', '#0f172a', '#64748b'
 
-    def __init__(self, minimized):
-        import tkinter as tk
-        from tkinter import ttk
-        self.tk, self.ttk, self.q, self.popups, self.core, self.key, self.shown = tk, ttk, queue.Queue(), {}, None, '', False
-        r = self.root = tk.Tk(); r.title('FreeLock'); r.configure(bg=self.BG); r.geometry('440x520'); r.resizable(False, False)
-        r.protocol('WM_DELETE_WINDOW', r.iconify)          # X = keep running in the background (taskbar)
-        f = self.main_f = tk.Frame(r, bg=self.BG, padx=22, pady=18); f.pack(fill='both', expand=True)
-        tk.Label(f, text='FreeLock', font=('Segoe UI', 20, 'bold'), fg=self.BRAND, bg=self.BG).pack(anchor='w')
-        tk.Label(f, text='This computer is linked to your FreeLock account. Manage it from the FreeLock website.', fg=self.MUTED, bg=self.BG, wraplength=390, justify='left').pack(anchor='w', pady=(0, 12))
-        self.id_v, self.key_v, self.st_v = tk.StringVar(value='Registering...'), tk.StringVar(value=''), tk.StringVar(value='Starting...')
-        self._field(f, 'Device ID', self.id_v, lambda: self._copy(self.id_v.get()))
-        self.kf = self._field(f, 'Secret key', self.key_v, lambda: self._copy(self.key), reveal=True)
-        row = tk.Frame(f, bg=self.BG); row.pack(fill='x')
-        self.dot = tk.Label(row, text='●', fg='#94a3b8', bg=self.BG, font=('Segoe UI', 14)); self.dot.pack(side='left')
-        tk.Label(row, textvariable=self.st_v, bg=self.BG, fg=self.INK, wraplength=300, justify='left').pack(side='left', padx=6)
-        self.end_b = tk.Button(row, text='Disconnect', command=lambda: self.core.end(), state='disabled', relief='flat', bg='#fee2e2', fg='#b91c1c'); self.end_b.pack(side='right')
-        row.pack_configure(pady=(14, 8))
-        self.ask_v = tk.BooleanVar(value=False)
-        tk.Checkbutton(f, text='Always ask me to Accept, even when the secret key is used', variable=self.ask_v, command=lambda: self.core.set_approve(self.ask_v.get()),
-                       bg=self.BG, fg=self.INK, activebackground=self.BG, wraplength=390, justify='left').pack(anchor='w')
-        self.upd_f = tk.Frame(f, bg=self.BG); self.upd_v = tk.StringVar(value='Version %d' % AGENT_VERSION)
-        tk.Label(self.upd_f, textvariable=self.upd_v, bg=self.BG, fg=self.INK).pack(anchor='w')
-        from tkinter import ttk
-        self.upd_bar = ttk.Progressbar(self.upd_f, maximum=100, length=380); self.upd_b = tk.Button(self.upd_f, text='Update now', relief='flat', bg=self.BRAND, fg='white', command=self.start_update)
-        self.upd_b.pack(fill='x', ipady=4, pady=(4, 0))
-        tk.Label(f, text='Locked apps ask for your lock code. Closing this window keeps FreeLock running in the background.', fg=self.MUTED, bg=self.BG, justify='left', wraplength=390).pack(anchor='w', pady=(10, 0))
-        bar = tk.Frame(f, bg=self.BG); bar.pack(side='bottom', fill='x')
-        tk.Button(bar, text='Hide', command=r.iconify, relief='flat', bg='#e2e8f0').pack(side='left')
-        tk.Button(bar, text='Quit FreeLock', command=lambda: os._exit(0), relief='flat', bg='#e2e8f0').pack(side='right')
-        self.build_login()
-        if minimized: r.iconify()
-        r.after(150, self.poll)
+
+def __init__(self, minimized):
+    import tkinter as tk
+    from tkinter import ttk
+
+    self.tk, self.ttk, self.q, self.popups, self.core, self.key, self.shown = tk, ttk, queue.Queue(), {}, None, '', False
+
+    r = self.root = tk.Tk()
+    r.title('FreeLock')
+    r.configure(bg=self.BG)
+    r.geometry('440x520')
+    r.resizable(False, False)
+
+    r.protocol('WM_DELETE_WINDOW', r.iconify)
+
+    f = self.main_f = tk.Frame(r, bg=self.BG, padx=22, pady=18)
+    f.pack(fill='both', expand=True)
+
+    tk.Label(
+        f,
+        text='FreeLock',
+        font=('Segoe UI', 20, 'bold'),
+        fg=self.BRAND,
+        bg=self.BG
+    ).pack(anchor='w')
+
+    tk.Label(
+        f,
+        text='This computer is linked to your FreeLock account. Manage it from the FreeLock website.',
+        fg=self.MUTED,
+        bg=self.BG,
+        wraplength=390,
+        justify='left'
+    ).pack(anchor='w', pady=(0, 12))
+
+    self.id_v, self.key_v, self.st_v = (
+        tk.StringVar(value='Registering...'),
+        tk.StringVar(value=''),
+        tk.StringVar(value='Starting...')
+    )
+
+    self._field(f, 'Device ID', self.id_v, lambda: self._copy(self.id_v.get()))
+
+    self.kf = self._field(
+        f,
+        'Secret key',
+        self.key_v,
+        lambda: self._copy(self.key),
+        reveal=True
+    )
+
+    row = tk.Frame(f, bg=self.BG)
+    row.pack(fill='x')
+
+    self.dot = tk.Label(
+        row,
+        text='●',
+        fg='#94a3b8',
+        bg=self.BG,
+        font=('Segoe UI', 14)
+    )
+    self.dot.pack(side='left')
+
+    tk.Label(
+        row,
+        textvariable=self.st_v,
+        bg=self.BG,
+        fg=self.INK,
+        wraplength=300,
+        justify='left'
+    ).pack(side='left', padx=6)
+
+    # Keep the existing reference for compatibility,
+    # but do not display the Disconnect button.
+    self.end_b = tk.Button(
+        row,
+        text='Disconnect',
+        command=lambda: self.core.end(),
+        state='disabled',
+        relief='flat',
+        bg='#fee2e2',
+        fg='#b91c1c'
+    )
+
+    row.pack_configure(pady=(14, 8))
+
+    # Preserve the existing default setting without displaying the checkbox.
+    self.ask_v = tk.BooleanVar(value=False)
+
+    self.upd_f = tk.Frame(f, bg=self.BG)
+    self.upd_v = tk.StringVar(value='Version %d' % AGENT_VERSION)
+
+    tk.Label(
+        self.upd_f,
+        textvariable=self.upd_v,
+        bg=self.BG,
+        fg=self.INK
+    ).pack(anchor='w')
+
+    from tkinter import ttk
+
+    self.upd_bar = ttk.Progressbar(
+        self.upd_f,
+        maximum=100,
+        length=380
+    )
+
+    self.upd_b = tk.Button(
+        self.upd_f,
+        text='Update now',
+        relief='flat',
+        bg=self.BRAND,
+        fg='white',
+        command=self.start_update
+    )
+
+    self.upd_b.pack(fill='x', ipady=4, pady=(4, 0))
+
+    tk.Label(
+        f,
+        text='Locked apps ask for your lock code. Closing this window keeps FreeLock running in the background.',
+        fg=self.MUTED,
+        bg=self.BG,
+        justify='left',
+        wraplength=390
+    ).pack(anchor='w', pady=(10, 0))
+
+    bar = tk.Frame(f, bg=self.BG)
+    bar.pack(side='bottom', fill='x')
+
+    tk.Button(
+        bar,
+        text='Hide',
+        command=r.iconify,
+        relief='flat',
+        bg='#e2e8f0'
+    ).pack(side='left')
+
+    # Quit FreeLock button removed.
+
+    self.build_login()
+
+    if minimized:
+        r.iconify()
+
+    r.after(150, self.poll)
+
 
     def build_login(self):
         tk = self.tk; lf = self.login_f = tk.Frame(self.root, bg=self.BG, padx=22, pady=18)
