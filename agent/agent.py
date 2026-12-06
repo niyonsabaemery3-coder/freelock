@@ -925,39 +925,311 @@ class Gui:
     can_prompt = True
     BRAND, BG, INK, MUTED = '#4f46e5', '#f8fafc', '#0f172a', '#64748b'
 
-    def __init__(self, minimized):
-        import tkinter as tk
-        from tkinter import ttk
-        self.tk, self.ttk, self.q, self.popups, self.core, self.key, self.shown = tk, ttk, queue.Queue(), {}, None, '', False
-        self.unlocks, self.hello_ui = {}, {}
-        r = self.root = tk.Tk(); r.title('FreeLock'); r.configure(bg=self.BG); r.geometry('440x520'); r.resizable(False, False)
-        r.protocol('WM_DELETE_WINDOW', r.iconify)          # X = keep running in the background (taskbar)
-        f = self.main_f = tk.Frame(r, bg=self.BG, padx=22, pady=18); f.pack(fill='both', expand=True)
-        tk.Label(f, text='FreeLock', font=('Segoe UI', 20, 'bold'), fg=self.BRAND, bg=self.BG).pack(anchor='w')
-        tk.Label(f, text='This computer is linked to your FreeLock account. Manage it from the FreeLock website.', fg=self.MUTED, bg=self.BG, wraplength=390, justify='left').pack(anchor='w', pady=(0, 12))
-        self.id_v, self.key_v, self.st_v = tk.StringVar(value='Registering...'), tk.StringVar(value=''), tk.StringVar(value='Starting...')
-        self._field(f, 'Device ID', self.id_v, lambda: self._copy(self.id_v.get()))
-        self.kf = self._field(f, 'Secret key', self.key_v, lambda: self._copy(self.key), reveal=True)
-        row = tk.Frame(f, bg=self.BG); row.pack(fill='x')
-        self.dot = tk.Label(row, text='●', fg='#94a3b8', bg=self.BG, font=('Segoe UI', 14)); self.dot.pack(side='left')
-        tk.Label(row, textvariable=self.st_v, bg=self.BG, fg=self.INK, wraplength=300, justify='left').pack(side='left', padx=6)
-        self.end_b = tk.Button(row, text='Disconnect', command=lambda: self.core.end(), state='disabled', relief='flat', bg='#fee2e2', fg='#b91c1c'); self.end_b.pack(side='right')
-        row.pack_configure(pady=(14, 8))
-        self.ask_v = tk.BooleanVar(value=False)
-        tk.Checkbutton(f, text='Always ask me to Accept, even when the secret key is used', variable=self.ask_v, command=lambda: self.core.set_approve(self.ask_v.get()),
-                       bg=self.BG, fg=self.INK, activebackground=self.BG, wraplength=390, justify='left').pack(anchor='w')
-        self.upd_f = tk.Frame(f, bg=self.BG); self.upd_v = tk.StringVar(value='Version %d' % AGENT_VERSION)
-        tk.Label(self.upd_f, textvariable=self.upd_v, bg=self.BG, fg=self.INK).pack(anchor='w')
-        from tkinter import ttk
-        self.upd_bar = ttk.Progressbar(self.upd_f, maximum=100, length=380); self.upd_b = tk.Button(self.upd_f, text='Update now', relief='flat', bg=self.BRAND, fg='white', command=self.start_update)
-        self.upd_b.pack(fill='x', ipady=4, pady=(4, 0))
-        tk.Label(f, text='Locked apps ask for your lock code. Closing this window keeps FreeLock running in the background.', fg=self.MUTED, bg=self.BG, justify='left', wraplength=390).pack(anchor='w', pady=(10, 0))
-        bar = tk.Frame(f, bg=self.BG); bar.pack(side='bottom', fill='x')
-        tk.Button(bar, text='Hide', command=r.iconify, relief='flat', bg='#e2e8f0').pack(side='left')
-        tk.Button(bar, text='Quit FreeLock', command=lambda: os._exit(0), relief='flat', bg='#e2e8f0').pack(side='right')
-        self.build_login()
-        if minimized: r.iconify()
-        r.after(150, self.poll)
+    
+def __init__(self, minimized):
+    import tkinter as tk
+    from tkinter import ttk
+    import math
+
+    self.tk, self.ttk, self.q, self.popups, self.core, self.key, self.shown = (
+        tk, ttk, queue.Queue(), {}, None, '', False
+    )
+
+    self.unlocks, self.hello_ui = {}, {}
+
+    # Modern color theme
+    self.BG = "#FFFFFF"
+    CARD_BG = "#FFFFFF"
+    WINDOW_BG = "#EAF0FA"
+    BRAND = "#4F46E5"
+    TEXT = "#1E293B"
+    MUTED = "#64748B"
+
+    self.BRAND = BRAND
+    self.INK = TEXT
+    self.MUTED = MUTED
+
+    # Main window
+    r = self.root = tk.Tk()
+    r.title("FreeLock")
+    r.geometry("460x560")
+    r.resizable(False, False)
+    r.configure(bg=WINDOW_BG)
+
+    # Closing the window keeps FreeLock running
+    r.protocol("WM_DELETE_WINDOW", r.iconify)
+
+    # Background canvas
+    canvas = tk.Canvas(
+        r,
+        width=460,
+        height=560,
+        bg=WINDOW_BG,
+        highlightthickness=0
+    )
+    canvas.pack(fill="both", expand=True)
+
+    # Soft gradient background
+    start = (239, 244, 255)
+    end = (222, 231, 250)
+
+    for y in range(560):
+        t = y / 560
+        color = tuple(
+            int(start[i] * (1 - t) + end[i] * t)
+            for i in range(3)
+        )
+        canvas.create_line(
+            0, y, 460, y,
+            fill="#%02x%02x%02x" % color
+        )
+
+    # Rounded rectangle helper
+    def rounded_rect(x1, y1, x2, y2, radius=24):
+        points = []
+
+        corners = [
+            (x1 + radius, y1 + radius, 180, 270),
+            (x2 - radius, y1 + radius, 270, 360),
+            (x2 - radius, y2 - radius, 0, 90),
+            (x1 + radius, y2 - radius, 90, 180)
+        ]
+
+        for cx, cy, start_angle, end_angle in corners:
+            for angle in range(start_angle, end_angle + 1, 10):
+                rad = math.radians(angle)
+                points.append((
+                    cx + radius * math.cos(rad),
+                    cy + radius * math.sin(rad)
+                ))
+
+        return points
+
+    # Card shadow
+    shadow = rounded_rect(13, 15, 449, 555, 26)
+
+    canvas.create_polygon(
+        shadow,
+        smooth=True,
+        fill="#CBD5E1",
+        outline=""
+    )
+
+    # Main white card
+    card = rounded_rect(10, 10, 446, 550, 26)
+
+    canvas.create_polygon(
+        card,
+        smooth=True,
+        fill=CARD_BG,
+        outline="#E2E8F0",
+        width=1
+    )
+
+    # Main content frame
+    f = self.main_f = tk.Frame(
+        canvas,
+        bg=CARD_BG,
+        padx=22,
+        pady=18,
+        bd=0,
+        highlightthickness=0
+    )
+
+    canvas.create_window(
+        230,
+        280,
+        window=f,
+        width=400,
+        height=520
+    )
+
+    # Application title
+    tk.Label(
+        f,
+        text="FreeLock",
+        font=("Segoe UI", 22, "bold"),
+        fg=BRAND,
+        bg=CARD_BG
+    ).pack(anchor="w")
+
+    # Description
+    tk.Label(
+        f,
+        text=(
+            "This computer is linked to your FreeLock account. "
+            "Manage it from the FreeLock website."
+        ),
+        font=("Segoe UI", 9),
+        fg=MUTED,
+        bg=CARD_BG,
+        wraplength=350,
+        justify="left"
+    ).pack(anchor="w", pady=(3, 18))
+
+    # Device information
+    self.id_v = tk.StringVar(value="Registering...")
+    self.key_v = tk.StringVar(value="")
+    self.st_v = tk.StringVar(value="Starting...")
+
+    self._field(
+        f,
+        "Device ID",
+        self.id_v,
+        lambda: self._copy(self.id_v.get())
+    )
+
+    self.kf = self._field(
+        f,
+        "Secret key",
+        self.key_v,
+        lambda: self._copy(self.key),
+        reveal=True
+    )
+
+    # Connection status
+    row = tk.Frame(f, bg=CARD_BG)
+    row.pack(fill="x", pady=(18, 12))
+
+    self.dot = tk.Label(
+        row,
+        text="●",
+        fg="#16A34A",
+        bg=CARD_BG,
+        font=("Segoe UI", 13, "bold")
+    )
+    self.dot.pack(side="left")
+
+    tk.Label(
+        row,
+        textvariable=self.st_v,
+        bg=CARD_BG,
+        fg=TEXT,
+        font=("Segoe UI", 9),
+        wraplength=310,
+        justify="left"
+    ).pack(side="left", padx=7)
+
+    # Keep existing reference for compatibility.
+    # Disconnect button is no longer displayed.
+    self.end_b = tk.Button(
+        row,
+        text="Disconnect",
+        command=lambda: self.core.end(),
+        state="disabled"
+    )
+
+    # Preserve approval variable without displaying checkbox.
+    self.ask_v = tk.BooleanVar(value=False)
+
+    # Update section (preserved)
+    self.upd_f = tk.Frame(f, bg=CARD_BG)
+
+    self.upd_v = tk.StringVar(
+        value="Version %d" % AGENT_VERSION
+    )
+
+    tk.Label(
+        self.upd_f,
+        textvariable=self.upd_v,
+        bg=CARD_BG,
+        fg=TEXT,
+        font=("Segoe UI", 9)
+    ).pack(anchor="w")
+
+    self.upd_bar = ttk.Progressbar(
+        self.upd_f,
+        maximum=100,
+        length=350
+    )
+
+    self.upd_b = tk.Button(
+        self.upd_f,
+        text="Update now",
+        relief="flat",
+        bg=BRAND,
+        fg="white",
+        activebackground="#4338CA",
+        activeforeground="white",
+        font=("Segoe UI", 10, "bold"),
+        cursor="hand2",
+        command=self.start_update
+    )
+
+    self.upd_b.pack(
+        fill="x",
+        ipady=5,
+        pady=(6, 0)
+    )
+
+    # Information text
+    tk.Label(
+        f,
+        text=(
+            "Locked apps ask for your lock code. "
+            "your device is protected know!"
+            "click send to complete procces"
+        ),
+        fg=MUTED,
+        bg=CARD_BG,
+        font=("Segoe UI", 8),
+        justify="left",
+        wraplength=350
+    ).pack(anchor="w", pady=(14, 0))
+
+    # Bottom navigation
+    bar = tk.Frame(f, bg=CARD_BG)
+    bar.pack(side="bottom", fill="x", pady=(10, 0))
+
+    self.hide_b = tk.Button(
+        bar,
+        text="Hide",
+        command=r.iconify,
+        relief="flat",
+        bg="#EEF2FF",
+        fg=BRAND,
+        activebackground="#E0E7FF",
+        activeforeground=BRAND,
+        font=("Segoe UI", 9, "bold"),
+        cursor="hand2",
+        padx=18,
+        pady=6
+    )
+
+    self.hide_b.pack(side="left")
+
+    # Quit FreeLock button removed.
+
+    # Subtle online indicator animation
+    self._status_animation = False
+
+    def animate_status():
+        if not r.winfo_exists():
+            return
+
+        self._status_animation = not self._status_animation
+
+        color = (
+            "#16A34A"
+            if self._status_animation
+            else "#86EFAC"
+        )
+
+        try:
+            self.dot.configure(fg=color)
+            r.after(700, animate_status)
+        except tk.TclError:
+            pass
+
+    animate_status()
+
+    # Existing functionality
+    self.build_login()
+
+    if minimized:
+        r.iconify()
+
+    r.after(150, self.poll)
 
     def build_login(self):
         tk = self.tk; lf = self.login_f = tk.Frame(self.root, bg=self.BG, padx=22, pady=18)

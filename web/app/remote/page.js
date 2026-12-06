@@ -14,6 +14,7 @@ const MSG = {
 export default function Remote() {
   const w = useWorkspace(), [id, setId] = useState(null), [st, setSt] = useState('idle');
   const cv = useRef(null), box = useRef(null), ws = useRef(null), kb = useRef(null), last = useRef(0), frame = useRef({ busy: false, next: null });
+  const autoConnect = useRef('');
   const [note, setNote] = useState(''), [rec, setRec] = useState(false), [secs, setSecs] = useState(0), recorder = useRef(null), chunks = useRef([]), tick = useRef(null), recName = useRef('screen');
 
   /* ---- screen recording: what is on the canvas is saved as a video file in this browser ---- */
@@ -33,8 +34,8 @@ export default function Remote() {
   const stop = useCallback(() => { stopRec(); const s = ws.current; ws.current = null; if (s) s.close(); setSt('idle'); }, [stopRec]);
   useEffect(() => stop, [stop]);
 
-  const connect = dId => {
-        stop(); setId(dId); setSt('connecting');
+  const connect = useCallback(dId => {
+    stop(); setId(dId); setSt('connecting');
     const sock = new WebSocket(wsUrl()); ws.current = sock; frame.current = { busy: false, next: null };
     sock.onopen = () => sock.send(JSON.stringify({ t: 'auth', role: 'view', id: dId, token: getToken(), as: getAs() || undefined }));
     /* Only the NEWEST picture is drawn: if frames arrive faster than they can be shown, the old ones are skipped (still acknowledged), so the screen is never behind. */
@@ -68,7 +69,13 @@ export default function Remote() {
       }
     };
     sock.onclose = () => { if (ws.current === sock) { ws.current = null; setSt(s => (s === 'error' || s === 'denied' ? s : 'idle')); } };
-  };
+  }, [stop]);
+  useEffect(() => {
+    const requested = new URLSearchParams(window.location.search).get('device');
+    if (!requested || autoConnect.current === requested || !w.list.some(d => d.devId === requested)) return;
+    autoConnect.current = requested;
+    connect(requested);
+  }, [connect, w.list]);
 
   const send = m => { const s = ws.current; if (s && s.readyState === 1) s.send(JSON.stringify(m)); };
   const pos = e => { const r = cv.current.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }; };

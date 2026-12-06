@@ -1,6 +1,6 @@
 'use client';
 import { useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Copy, Download, KeyRound, Minus, Monitor, Pencil, Plus, Search, Smartphone, Trash2, Users } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Copy, Download, KeyRound, Minus, Monitor, MonitorPlay, Pencil, Plus, Search, Smartphone, Trash2, Users } from 'lucide-react';
 import Shell from '../components/Shell';
 import { Dot, Empty, Select, Sheet, btn, btn2, card, inp } from '../components/ui';
 import { api, uid, useWorkspace } from '../lib/store';
@@ -9,11 +9,12 @@ const DevIcon = ({ d, ...p }) => (d.type === 'phone' ? <Smartphone {...p} /> : <
 
 export default function Devices() {
   const w = useWorkspace(), { list, sel } = w, canManage = (w.scope || {}).perms?.settings !== false;
-  const [q, setQ] = useState(''), [df, setDf] = useState('all'), [open, setOpen] = useState({}), [sheet, setSheet] = useState(null);
+  const [q, setQ] = useState(''), [df, setDf] = useState('all'), [typeFilter, setTypeFilter] = useState('all'), [open, setOpen] = useState({}), [sheet, setSheet] = useState(null);
   const ql = q.trim().toLowerCase(), match = d => !ql || d.name.toLowerCase().includes(ql) || d.devId.toLowerCase().includes(ql);
   const groups = w.groups.map(g => { const ds = g.ids.map(i => list.find(d => d.devId === i)).filter(Boolean), hit = !ql || g.name.toLowerCase().includes(ql); return { g, ds, hit, vis: hit ? ds : ds.filter(match) }; }).filter(x => x.hit || x.vis.length);
-  const devs = list.filter(d => match(d) && (df === 'all' || (df === 'online' ? d.online : d.type === df)));
+  const devs = list.filter(d => match(d) && (typeFilter === 'all' || d.type === typeFilter) && (df === 'all' || (df === 'online' ? d.online : df === 'offline' && !d.online)));
   const all = list.length > 0 && sel.length === list.length;
+  const canRemote = (w.scope || {}).perms?.remote !== false;
 
   const Row = ({ d, nested }) => {
     const on = sel.includes(d.devId);
@@ -25,6 +26,7 @@ export default function Devices() {
             <small className="flex items-center gap-1.5 text-muted"><Dot on={d.online} />{d.online ? 'Online' : 'Offline'}{d.nApps ? ` · ${d.nApps} apps` : ''}{d.online && d.prot && (d.prot.ok ? <span className="text-ok"> · Protected</span> : <span className="font-semibold text-danger" title={(d.prot.issues || []).join(', ')}> · Protection OFF</span>)}{d.online && d.prot && d.prot.ver > 0 && d.prot.ver < ((w.latest || {})[d.prot.kind === 'agent' ? 'agent' : 'apk'] || 0) && <span className="font-semibold text-brand"> · Update available</span>}</small></span>
         </button>
         {!nested && <button onClick={() => setSheet({ cred: d.devId })} aria-label={`Details: ${d.name}`} className="rounded-lg p-2 hover:bg-soft"><KeyRound size={20} /></button>}
+        {canRemote && <button onClick={() => window.location.assign(`/remote?device=${encodeURIComponent(d.devId)}`)} aria-label={`Connect to ${d.name}`} title={d.online ? `Connect to ${d.name}` : `${d.name} is offline`} disabled={!d.online} className="rounded-lg p-2 text-brand hover:bg-soft disabled:opacity-40"><MonitorPlay size={20} /></button>}
       </div>
     );
   };
@@ -34,11 +36,21 @@ export default function Devices() {
       <div className="mb-3 flex gap-2">
         <div className="relative min-w-0 flex-1"><Search size={18} className="absolute left-3 top-3 text-muted" />
           <input className={inp + ' h-10 pl-10'} type="search" placeholder="Search devices and groups" aria-label="Search devices and groups" value={q} onChange={e => setQ(e.target.value)} /></div>
-        <Select label="Filter devices" value={df} onChange={setDf} options={[['all', 'All'], ['online', 'Online'], ['phone', 'Phones'], ['desktop', 'Desktops']]} />
+        <Select label="Filter device type" value={typeFilter} onChange={setTypeFilter} options={ [['all', 'All types'], ['phone', 'Phones'], ['desktop', 'Computers']]} />
         {canManage && <button className={btn + ' h-10 px-3'} onClick={() => setSheet('add')}><Plus size={18} />Add</button>}
       </div>
+      <div role="group" aria-label="Filter devices" className="mb-3 grid grid-cols-4 gap-1 rounded-xl bg-soft p-1">
+        {[['all', 'All'], ['unlinked', 'Not connected'], ['offline', 'Offline'], ['online', 'Online']].map(([value, label]) => (
+          <button key={value} type="button" aria-pressed={df === value} onClick={() => setDf(value)}
+            className={`min-h-9 rounded-lg px-1 text-xs font-semibold sm:text-sm ${df === value ? 'bg-white text-brand shadow-sm' : 'text-muted hover:text-ink'}`}>{label}</button>
+        ))}
+      </div>
 
-      {!list.length ? <Empty icon={Monitor} text="No devices yet. Tap Add, install FreeLock on a phone or PC and log in with this account." /> : <>
+      {df === 'unlinked' ? <div className={card + ' p-4'}>
+        <p className="font-semibold">Devices not connected to this account</p>
+        <p className="mt-1 text-sm text-muted">Unlinked devices cannot be discovered automatically. Add one with its Device ID and secret key; it will then appear in this account.</p>
+        {canManage && <button className={btn + ' mt-3 w-full'} onClick={() => setSheet('add')}><Plus size={18} />Add device</button>}
+      </div> : !list.length ? <Empty icon={Monitor} text="No devices yet. Tap Add, install FreeLock on a phone or PC and log in with this account." /> : <>
         <div className="mb-1.5 flex min-h-9 items-center gap-1 px-1 text-sm text-muted">
           <span className="flex-1">{sel.length} of {list.length} selected</span>
           <button className="rounded-lg px-2 py-1.5 font-semibold text-brand hover:bg-soft" onClick={() => w.setSel(all ? [sel[0]] : list.map(d => d.devId))}>{all ? 'Only one' : 'Select all'}</button>
@@ -85,9 +97,12 @@ function AddSheet({ w, onClose }) {
   const go = async () => {
     setBusy(true); setE('');
     try {
-      if (!/^FL-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(id.trim().toUpperCase())) throw new Error('Device ID looks like FL-XXXX-XXXX');
-      await api('/devices/claim', { id: id.trim().toUpperCase(), key: key.replace(/\s/g, '').toUpperCase() });
-      await w.refresh(); onClose();
+      const devId = id.trim().toUpperCase();
+      if (!/^FL-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(devId)) throw new Error('Device ID looks like FL-XXXX-XXXX');
+      await api('/devices/claim', { id: devId, key: key.replace(/\s/g, '').toUpperCase() });
+      await w.refresh();
+      onClose();
+      if ((w.scope || {}).perms?.remote !== false) window.location.assign(`/remote?device=${encodeURIComponent(devId)}`);
     } catch (x) { setE(x.message); }
     setBusy(false);
   };
@@ -101,6 +116,7 @@ function AddSheet({ w, onClose }) {
       <a href="/download" target="_blank" rel="noreferrer" className={btn + ' mb-3 w-full'}><Download size={18} />Open the download page</a>
       <button className={btn2 + ' w-full'} onClick={() => setAdv(!adv)}>{adv ? 'Hide' : 'Device already running without login? Add with ID + key'}</button>
       {adv && <div className="mt-3">
+        <p className="mb-3 text-sm text-muted">After adding, FreeLock will try to connect. If the device has “Always ask me” enabled, accept the request on that device.</p>
         <label className="mb-1 block text-sm font-semibold" htmlFor="did">Device ID</label>
         <input id="did" className={inp + ' mb-3 font-mono uppercase'} placeholder="FL-XXXX-XXXX" autoCapitalize="characters" autoComplete="off" value={id} onChange={e => setId(e.target.value)} />
         <label className="mb-1 block text-sm font-semibold" htmlFor="dkey">Secret key</label>
