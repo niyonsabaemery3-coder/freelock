@@ -80,7 +80,8 @@ What runs by itself after that:
 `https://YOUR-SERVER/download` > the file for your system > open it > it installs Python by itself, then asks you to log in. It starts with the computer.
 - Apps: paused at once, then the code window; right code = continues, wrong/cancel = closed.
 - Websites: blocked through the hosts file (run as Administrator/root).
-- Folders: locked with the operating system permissions (Windows `icacls`, macOS/Linux `chmod 000`) and restored on unlock.
+- Folders on **Windows** (window mode, with a lock code set): paste the folder path on the website (Lock tab > Folders; in File Explorer click the address bar and copy). When someone opens that folder in File Explorer, the window is sent away at once and FreeLock asks for the lock code, or for **Windows Hello** (fingerprint / face / PIN of the PC) when *Fingerprint* is on in Settings and the PC has it. The right answer opens the folder and keeps it open until nobody has been inside it for the "ask again" time. This protects File Explorer windows; other programs (command prompt, Open/Save dialogs) are not asked.
+- Files, Linux/macOS, headless mode, or no lock code set: the hard lock is used (Windows `icacls`, macOS/Linux `chmod 000`; nothing can open it and nothing is asked) and restored on unlock.
 
 ## Free deployment
 1. MongoDB Atlas free M0 cluster, copy the connection string.

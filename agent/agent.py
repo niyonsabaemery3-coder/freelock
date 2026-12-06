@@ -19,7 +19,7 @@ except Exception as e:  # headless Linux etc.: the screen can still be viewed, i
     mouse = keyboard = Button = Key = None
     print('Note: mouse/keyboard control unavailable (%s)' % e)
 
-AGENT_VERSION = 5          # raise this number whenever the agent changes: computers then offer "Update now"
+AGENT_VERSION = 6          # raise this number whenever the agent changes: computers then offer "Update now"
 CFG = os.path.expanduser('~/.freelock.json')
 HOSTS = r'C:\Windows\System32\drivers\etc\hosts' if os.name == 'nt' else '/etc/hosts'
 BEGIN, END = '# FreeLock begin', '# FreeLock end'
@@ -132,13 +132,16 @@ def temp_on(kind, n): return TEMP.get((kind, n.lower()), 0) > time.time()
 
 
 def folder_path(n):
-    n = os.path.expanduser(n)
-    return n if os.path.isabs(n) else os.path.join(os.path.expanduser('~'), n)
+    """The folder/file as typed or pasted on the website: quotes (\"Copy as path\"), %VARIABLES%, ~ and a trailing slash are fine."""
+    n = os.path.expandvars(os.path.expanduser(str(n).strip().strip('"\'').strip()))
+    p = n if os.path.isabs(n) else os.path.join(os.path.expanduser('~'), n)
+    return os.path.normpath(p)
 
 
 def lock_folder(path, st):
-    if not os.path.isdir(path): return
-    if os.name == 'nt': subprocess.run(['icacls', path, '/deny', '*S-1-1-0:(OI)(CI)(RX)'], capture_output=True)
+    """Hard lock (nothing can open it, no question asked): used for files, for Linux/macOS, and when no lock code / window is available to ask."""
+    if not os.path.exists(path): return
+    if os.name == 'nt': subprocess.run(['icacls', path, '/deny', '*S-1-1-0:' + ('(OI)(CI)(RX)' if os.path.isdir(path) else '(RX)')], capture_output=True)
     else:
         st[path] = os.stat(path).st_mode & 0o7777; os.chmod(path, 0)
 
@@ -150,10 +153,170 @@ def unlock_folder(path, st):
         except OSError: pass
 
 
+def under(path, root):
+    """Is `path` the folder `root` or inside it? (Windows paths are not case sensitive.)"""
+    a, b = os.path.normcase(os.path.normpath(path)).rstrip('\\/'), os.path.normcase(os.path.normpath(root)).rstrip('\\/')
+    return a == b or a.startswith(b + os.sep)
+
+
+PS_WATCH = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+function Say($o) { [Console]::Out.WriteLine(($o | ConvertTo-Json -Compress)); [Console]::Out.Flush() }
+$ctl = $env:FL_CTL; $sh = New-Object -ComObject Shell.Application
+$closed = @(); $stamp = 0; $last = ''; $beat = 0
+while ($true) {
+  try {
+    $t = (Get-Item -LiteralPath $ctl).LastWriteTimeUtc.Ticks
+    if ($t -ne $stamp) { $stamp = $t; $closed = @((Get-Content -LiteralPath $ctl -Raw -Encoding UTF8 | ConvertFrom-Json) | ForEach-Object { ([string]$_).TrimEnd('\').ToLower() }) }
+  } catch {}
+  $open = @()
+  foreach ($w in @($sh.Windows())) {
+    try {
+      $p = [string]$w.Document.Folder.Self.Path
+      if (-not $p -or $p.StartsWith('::')) { continue }
+      $k = $p.TrimEnd('\').ToLower(); $hit = $false
+      foreach ($c in $closed) { if ($c -and ($k -eq $c -or $k.StartsWith($c + '\'))) { $hit = $true; break } }
+      if ($hit) { $w.Navigate2('shell:MyComputerFolder'); Say @{ hit = $p } } else { $open += $p }
+    } catch {}
+  }
+  $sig = ($open -join '|')
+  if ($sig -ne $last -or ([Environment]::TickCount - $beat) -gt 2000) { $last = $sig; $beat = [Environment]::TickCount; Say @{ w = @($open) } }
+  Start-Sleep -Milliseconds 250
+}
+"""
+
+PS_HELLO = r"""
+$ErrorActionPreference = 'Stop'
+try {
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+  function Await($op, $type) { $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $t.Wait(-1) | Out-Null; $t.Result }
+  [void][Windows.Security.Credentials.UI.UserConsentVerifier, Windows.Security.Credentials.UI, ContentType = WindowsRuntime]
+  [void][Windows.Security.Credentials.UI.UserConsentVerifierAvailability, Windows.Security.Credentials.UI, ContentType = WindowsRuntime]
+  [void][Windows.Security.Credentials.UI.UserConsentVerificationResult, Windows.Security.Credentials.UI, ContentType = WindowsRuntime]
+  $a = Await ([Windows.Security.Credentials.UI.UserConsentVerifier]::CheckAvailabilityAsync()) ([Windows.Security.Credentials.UI.UserConsentVerifierAvailability])
+  if ($env:FL_MODE -eq 'check') { Write-Output "A:$a"; exit }
+  if ("$a" -ne 'Available') { Write-Output "NA:$a"; exit }
+  $r = Await ([Windows.Security.Credentials.UI.UserConsentVerifier]::RequestVerificationAsync($env:FL_MSG)) ([Windows.Security.Credentials.UI.UserConsentVerificationResult])
+  Write-Output "R:$r"
+} catch { Write-Output "E:$($_.Exception.Message)" }
+"""
+
+
+def hello(mode, msg=''):
+    """Windows Hello (the fingerprint / face / PIN this PC already uses to sign in). mode 'check': is it set up? mode 'ask': did the person pass it?"""
+    if os.name != 'nt': return False
+    import tempfile
+    f = os.path.join(tempfile.gettempdir(), 'freelock-hello.ps1')
+    try:
+        with open(f, 'w', encoding='utf-8-sig') as fh: fh.write(PS_HELLO)
+        r = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', f], capture_output=True, timeout=120 if mode == 'ask' else 25,
+                           creationflags=0x08000000, env=dict(os.environ, FL_MODE=mode, FL_MSG=msg or 'FreeLock'))
+        out = r.stdout.decode('utf-8', 'replace')
+    except Exception: return False
+    return ('A:Available' in out) if mode == 'check' else ('R:Verified' in out)
+
+
+class ExplorerGate:
+    """Windows: a locked folder that someone opens in File Explorer is closed at once and the person is asked for the lock code (or Windows Hello).
+    The right answer opens the folder again and keeps it open until nobody has been inside it for the \"ask again\" time chosen on the website.
+    One PowerShell process watches the Explorer windows (a few times per second) and tells us when one enters a locked folder."""
+    WIN = os.name == 'nt'
+
+    def __init__(self):
+        self.core, self.locked, self.until, self.asking, self.last = None, set(), {}, set(), None
+        self.ctl = os.path.join(os.path.expanduser('~'), '.freelock-closed.json')
+        self.mu = threading.Lock()
+
+    def usable(self):
+        """Needs Windows, the window UI (to ask) and a lock code (to check). Otherwise folders get the hard lock instead."""
+        return bool(self.WIN and self.core is not None and getattr(self.core.ui, 'can_prompt', False) and POLICY.get('lock'))
+
+    def relock(self):
+        try: return max(0, min(3600, int((POLICY.get('lock') or {}).get('relock', 15))))
+        except (TypeError, ValueError): return 15
+
+    def closed(self):
+        now = time.time()
+        return sorted(p for p in self.locked if self.until.get(p, 0) <= now)
+
+    def push(self):
+        with self.mu:
+            c = self.closed()
+            if c == self.last: return
+            self.last = c
+            try:
+                tmp = self.ctl + '.tmp'
+                with open(tmp, 'w') as f: json.dump(c, f)         # ASCII (\uXXXX escapes): PowerShell reads it back exactly
+                os.replace(tmp, self.ctl)
+            except OSError as e: print('Folder gate: cannot write', e)
+
+    def set_locked(self, paths):
+        self.locked = set(paths)
+        for p in list(self.until):
+            if p not in self.locked: self.until.pop(p, None)
+        self.push()
+
+    def allow(self, root):
+        self.until[root] = time.time() + self.relock(); self.push()
+
+    def root_of(self, path):
+        best = None
+        for r in self.locked:
+            if under(path, r) and (best is None or len(r) > len(best)): best = r
+        return best
+
+    def seen(self, windows):
+        """Explorer windows that are open right now: a folder someone is looking at stays open (the clock starts when the last window leaves it)."""
+        now = time.time()
+        for r in self.locked:
+            if self.until.get(r, 0) > now and any(under(w, r) for w in windows): self.until[r] = now + self.relock()
+
+    def hit(self, path):
+        root = self.root_of(path)
+        if not root or root in self.asking or self.core is None or self.core.loop is None: return
+        self.asking.add(root)
+        fut = asyncio.run_coroutine_threadsafe(self.core.ask_folder(root, path), self.core.loop)
+        fut.add_done_callback(lambda f: self.asking.discard(root))
+
+    def handle_line(self, line):
+        try: m = json.loads(line)
+        except ValueError: return
+        if 'hit' in m: self.hit(str(m['hit']))
+        elif 'w' in m: self.seen([str(x) for x in (m['w'] if isinstance(m['w'], list) else [m['w']])])
+
+    def run(self):
+        import tempfile
+        script = os.path.join(tempfile.gettempdir(), 'freelock-watch.ps1')
+        with open(script, 'w', encoding='utf-8-sig') as fh: fh.write(PS_WATCH)
+        self.push()
+        while True:
+            try:
+                pr = subprocess.Popen(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                      creationflags=0x08000000, env=dict(os.environ, FL_CTL=self.ctl))
+                for raw in pr.stdout: self.handle_line(raw.decode('utf-8', 'replace').strip())
+            except Exception as e: print('Folder gate stopped:', e)
+            time.sleep(3)                                      # PowerShell ended (or was killed): start it again
+
+    def start(self, core):
+        self.core = core
+        if not self.WIN: return
+        threading.Thread(target=self.run, daemon=True).start()
+        def tick():
+            while True: time.sleep(1); self.push()          # the \"ask again\" time ran out: the folder closes again
+        threading.Thread(target=tick, daemon=True).start()
+
+
+GATE = ExplorerGate()
+
+
 def apply_folders(folders):
     try: st = json.load(open(FSTATE))
     except (OSError, ValueError): st = {'on': [], 'modes': {}}
-    want = {folder_path(f['n']) for f in folders if f['on'] and not temp_on('folders', f['n'])}; have = set(st['on'])
+    wanted = {folder_path(f['n']) for f in folders if f['on'] and not temp_on('folders', f['n'])}
+    gate = {p for p in wanted if GATE.usable() and os.path.isdir(p)}       # folders: ask in File Explorer. Files (and no lock code / no window): hard lock.
+    want, have = wanted - gate, set(st['on'])
     for p in want - have:
         try: lock_folder(p, st['modes'])
         except Exception as e: print('Folder lock failed:', p, e)
@@ -163,6 +326,7 @@ def apply_folders(folders):
     st['on'] = sorted(want)
     try: json.dump(st, open(FSTATE, 'w'))
     except OSError: pass
+    GATE.set_locked(gate)
 
 
 def apply_policy(p):
@@ -573,6 +737,17 @@ class Core:
         if ok: ALLOWED.add(name)
         asking.discard(name)
 
+    async def ask_folder(self, root, path):
+        """Someone opened a locked folder in File Explorer (already sent away): ask for the code / Windows Hello, then open it for them."""
+        key = 'dir:' + root; fut = self.loop.create_future(); self.pending[key] = fut
+        self.ui.emit('unlock', key, POLICY.get('lock') or {}, os.path.basename(root.rstrip('\\/')) or root, 'folder')
+        ok = await fut
+        if ok:
+            GATE.allow(root)
+            await asyncio.sleep(0.4)           # let the gate open before Explorer asks for the folder
+            try: os.startfile(path)
+            except Exception as e: print('Could not open', path, e)
+
     def do_fs(self, m):
         path, out = m.get('path') or '', {'t': 'fsr', 'rid': m.get('rid'), 'path': m.get('path') or '', 'items': []}
         try:
@@ -671,7 +846,7 @@ class Core:
         else:
             self.ui.emit('creds', self.cfg)
             if not self.cfg.get('email'): self.ui.emit('need_login', False)   # older install: offer to link it to the account (can be skipped)
-        asyncio.create_task(guard(self)); asyncio.create_task(self.watch_updates()); keep_awake()
+        asyncio.create_task(guard(self)); asyncio.create_task(self.watch_updates()); keep_awake(); GATE.start(self)
         url = self.server.replace('http', 'ws', 1) + '/ws'
         while True:
             self.st = st = {'n': 0, 'inflight': 0, 'times': [], 'lvl': 1, 'good': 0}
@@ -754,6 +929,7 @@ class Gui:
         import tkinter as tk
         from tkinter import ttk
         self.tk, self.ttk, self.q, self.popups, self.core, self.key, self.shown = tk, ttk, queue.Queue(), {}, None, '', False
+        self.unlocks, self.hello_ui = {}, {}
         r = self.root = tk.Tk(); r.title('FreeLock'); r.configure(bg=self.BG); r.geometry('440x520'); r.resizable(False, False)
         r.protocol('WM_DELETE_WINDOW', r.iconify)          # X = keep running in the background (taskbar)
         f = self.main_f = tk.Frame(r, bg=self.BG, padx=22, pady=18); f.pack(fill='both', expand=True)
@@ -813,28 +989,44 @@ class Gui:
     def hide_login(self):
         self.login_f.pack_forget(); self.main_f.pack(fill='both', expand=True)
 
-    def unlock_popup(self, name, lk):
+    def unlock_popup(self, name, lk, shown=None, what='app'):
+        """name = key the Core waits for; shown = what the person sees; what = 'app' | 'folder'."""
         tk = self.tk; w = tk.Toplevel(self.root); w.title('FreeLock - locked'); w.configure(bg='white'); w.attributes('-topmost', True); w.resizable(False, False)
-        tk.Label(w, text='This app is locked', font=('Segoe UI', 14, 'bold'), bg='white', fg=self.INK).pack(padx=28, pady=(18, 2))
-        tk.Label(w, text='%s\n%s to open it.' % (name, {'pin': 'Enter the PIN', 'pattern': 'Draw the pattern'}.get(lk.get('mode'), 'Enter the password')), bg='white', fg=self.MUTED, justify='center').pack(padx=28)
+        tk.Label(w, text='This %s is locked' % what, font=('Segoe UI', 14, 'bold'), bg='white', fg=self.INK).pack(padx=28, pady=(18, 2))
+        tk.Label(w, text='%s\n%s to open it.' % (shown or name, {'pin': 'Enter the PIN', 'pattern': 'Draw the pattern'}.get(lk.get('mode'), 'Enter the password')), bg='white', fg=self.MUTED, justify='center', wraplength=330).pack(padx=28)
         v, err = tk.StringVar(), tk.StringVar(); done = []
+
+        def finish(ok):
+            if done: return
+            done.append(1); self.unlocks.pop(name, None); self.core.unlock_done(name, ok)
+            try: w.destroy()
+            except Exception: pass
+        self.unlocks[name] = finish
         if lk.get('mode') == 'pattern':
-            e = self.pattern_pad(w, lambda code: (done.append(1), self.core.unlock_done(name, True), w.destroy()) if try_code(code, err) else None)
+            e = self.pattern_pad(w, lambda code: finish(True) if try_code(code, err) else None)
         else:
             e = tk.Entry(w, textvariable=v, show='*', font=('Segoe UI', 16), justify='center', relief='solid', bd=1); e.pack(padx=28, pady=10, ipady=4)
         tk.Label(w, textvariable=err, fg='#dc2626', bg='white').pack()
 
         def ok(_=None):
-            if try_code(v.get(), err): done.append(1); self.core.unlock_done(name, True); w.destroy()
+            if try_code(v.get(), err): finish(True)
             else: v.set('')
-
-        def no():
-            if not done: done.append(1); self.core.unlock_done(name, False)
-            w.destroy()
-        b = tk.Frame(w, bg='white'); b.pack(pady=(4, 16))
+        b = tk.Frame(w, bg='white'); b.pack(pady=(4, 8))
         tk.Button(b, text='Open', width=10, bg=self.BRAND, fg='white', relief='flat', command=ok).pack(side='left', padx=6)
-        tk.Button(b, text='Close the app', width=12, bg='#e2e8f0', relief='flat', command=no).pack(side='left', padx=6)
-        e.bind('<Return>', ok); w.protocol('WM_DELETE_WINDOW', no)
+        tk.Button(b, text='Close the app' if what == 'app' else 'Cancel', width=12, bg='#e2e8f0', relief='flat', command=lambda: finish(False)).pack(side='left', padx=6)
+        hb = tk.Button(w, text='Use fingerprint / Windows Hello', bg='#e2e8f0', relief='flat')
+        if lk.get('fp') and os.name == 'nt':       # fingerprint chosen in Settings: offered when this PC has Windows Hello set up
+            def ask_hello():
+                hb.config(state='disabled', text='Waiting for Windows Hello...')
+                def run():
+                    good = hello('ask', 'Unlock %s' % (shown or name))
+                    self.q.put(('hello_done', (name, good)))
+                threading.Thread(target=run, daemon=True).start()
+            hb.config(command=ask_hello)
+            self.hello_ui[name] = (hb, lambda: hb.pack(pady=(0, 6), padx=28, fill='x', ipady=3))
+            threading.Thread(target=lambda: self.q.put(('hello_show', (name,))) if hello('check') else None, daemon=True).start()
+        tk.Frame(w, bg='white', height=10).pack()
+        e.bind('<Return>', ok); w.protocol('WM_DELETE_WINDOW', lambda: finish(False))
         w.lift(); w.focus_force(); e.focus_force(); w.bell()
 
     def pattern_pad(self, parent, on_done, size=210):
@@ -889,6 +1081,15 @@ class Gui:
         if kind == 'need_login': self.show_login(a[0])
         elif kind == 'login_err': self.lerr.set(a[0])
         elif kind == 'unlock': self.unlock_popup(*a)
+        elif kind == 'hello_show':
+            h = self.hello_ui.get(a[0])
+            if h and a[0] in self.unlocks: h[1]()
+        elif kind == 'hello_done':
+            h = self.hello_ui.pop(a[0], None); fin = self.unlocks.get(a[0])
+            if a[1] and fin: fin(True)
+            elif h:
+                try: h[0].config(state='normal', text='Use fingerprint / Windows Hello')
+                except Exception: pass
         elif kind == 'creds':
             if self.login_f.winfo_ismapped() and a[0].get('email'): self.hide_login()
             self.id_v.set(a[0]['devId']); self.key = a[0]['key']; self.shown = True; self._toggle(); self.ask_v.set(bool(a[0].get('approve')))

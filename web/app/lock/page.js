@@ -6,8 +6,11 @@ import AppList, { AppIcon } from '../../components/AppList';
 import { Empty, Select, Sheet, Switch, btn, btn2, card, inp } from '../../components/ui';
 import { api, useWorkspace } from '../../lib/store';
 
-const TABS = [['apps', 'Apps', LayoutGrid, ''], ['folders', 'Folders', Folder, 'Add a folder, e.g. Documents'], ['sites', 'Websites', Globe, 'example.com']];
-const norm = (tab, v) => { v = v.trim(); return tab === 'sites' ? v.toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').split(/[/?#]/)[0] : v; };
+const TABS = [['apps', 'Apps', LayoutGrid, ''], ['folders', 'Folders', Folder, 'Paste a folder path, e.g. C:\\Users\\Me\\Private'], ['sites', 'Websites', Globe, 'example.com']];
+/* a website: just the domain. A folder: the pasted path, without the quotes of "Copy as path" and without a closing slash (C:\ stays) */
+const norm = (tab, v) => { v = v.trim(); return tab === 'sites' ? v.toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').split(/[/?#]/)[0] : tab === 'folders' ? v.replace(/^["']+|["']+$/g, '').trim().replace(/([^:])[\\/]+$/, '$1') : v; };
+const isPath = n => /[\\/]/.test(n);
+const lastPart = n => (isPath(n) ? n.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || n : n);
 const lc = x => String(x).toLowerCase();
 
 export default function LockPage() {
@@ -67,9 +70,11 @@ export default function LockPage() {
         {shown.length ? <div className={card + ' divide-y divide-line'}>{shown.map(i => (
           <button key={lc(i.n)} onClick={() => setOpen(i)} className="flex min-h-14 w-full items-center gap-3 px-3 text-left">
             <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${i.on.size ? 'bg-brand text-white' : 'bg-soft text-brand'}`}>{i.on.size ? <Lock size={18} /> : <LockOpen size={18} />}</span>
-            <span className="min-w-0 flex-1"><b className="block truncate font-semibold">{i.n}</b>
+            <span className="min-w-0 flex-1"><b className="block truncate font-semibold">{tab === 'folders' ? lastPart(i.n) : i.n}</b>
+              {tab === 'folders' && isPath(i.n) && <small className="block truncate text-muted">{i.n}</small>}
               <small className="text-muted">{i.on.size ? `Locked on ${i.on.size} of ${i.has.size} device${i.has.size === 1 ? '' : 's'}` : `On ${i.has.size} device${i.has.size === 1 ? '' : 's'} · not locked`}</small></span>
           </button>))}</div> : <Empty icon={Search} text={items.length ? 'No results' : `No ${tab} yet`} />}
+        {tab === 'folders' && <p className="mt-3 rounded-xl bg-soft px-3 py-2 text-xs">On a computer: in File Explorer click the address bar, copy the path, paste it above and press +. Anyone who then opens that folder in File Explorer is asked for the lock code first (or for Windows Hello, if you turned on fingerprint in Settings and the PC supports it). Folder names without a path (e.g. Documents) mean that folder in the user's home folder.</p>}
         <p className="mt-3 px-1 text-xs text-muted">People who open a locked folder or website are asked for the lock code you set in Settings. Changes reach online devices instantly.</p>
         </>}
       </>}

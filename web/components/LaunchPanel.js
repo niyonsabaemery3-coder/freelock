@@ -17,10 +17,12 @@ export default function LaunchPanel({ dev, send, note }) {
   }, [dev.devId, qd]);
   useEffect(() => { setItems([]); load(0, true); }, [load]);
 
-  const open = async a => {
+  /* Tap = it opens now. A locked app is first opened for 10 minutes for you (one quick request), then the launch is sent at once: no extra wake-up step and no waiting time.
+     The phone wakes its own screen when it launches an app, and a computer does not need it. */
+  const open = a => {
     setOpening(a.n);
-    try { if (a.on) await api(`/devices/${dev.devId}/allow`, { kind: 'apps', n: a.n, minutes: 10 }); } catch {}      // you are the owner: a locked app opens for 10 minutes without asking for the code on the device
-    send({ t: 'wake' }); setTimeout(() => send({ t: 'launch', n: a.n, p: a.p }), 400);
+    const go = () => send({ t: 'launch', n: a.n, p: a.p });
+    if (a.on) api(`/devices/${dev.devId}/allow`, { kind: 'apps', n: a.n, minutes: 10 }).catch(() => {}).then(go); else go();
     setTimeout(() => setOpening(''), 2500);
   };
   return (
