@@ -163,9 +163,17 @@ class MainActivity : ComponentActivity() {
     private fun logout() {
         fun doIt() { stopService(Intent(this, FreeLockService::class.java)); Prefs.clear(this); setup() }
         if (LockCode.cfg(this) == null) return doIt()
+        if (LockCode.cfg(this)?.optString("mode") == "pattern") {
+            lateinit var dlg: AlertDialog
+            val pad = PatternView(this) { code -> if (LockCode.attempt(this, code)) { dlg.dismiss(); doIt() } else Toast.makeText(this, if (LockCode.waitSecs() > 0) "Too many tries. Wait ${LockCode.waitSecs()} s" else "Wrong pattern", Toast.LENGTH_SHORT).show() }
+            pad.layoutParams = android.widget.FrameLayout.LayoutParams(dp(260), dp(260), android.view.Gravity.CENTER)
+            val holder = android.widget.FrameLayout(this).apply { setPadding(0, dp(12), 0, dp(12)); addView(pad) }
+            dlg = AlertDialog.Builder(this).setTitle("Draw your pattern").setView(holder).setNegativeButton("Cancel", null).show()
+            return
+        }
         val et = EditText(this).apply { hint = "Lock code"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
         AlertDialog.Builder(this).setTitle("Enter the lock code").setView(et)
-            .setPositiveButton("Log out") { _, _ -> if (LockCode.check(this, et.text.toString())) doIt() else Toast.makeText(this, "Wrong code", Toast.LENGTH_SHORT).show() }
+            .setPositiveButton("Log out") { _, _ -> if (LockCode.attempt(this, et.text.toString())) doIt() else Toast.makeText(this, if (LockCode.waitSecs() > 0) "Too many tries. Wait ${LockCode.waitSecs()} s" else "Wrong code", Toast.LENGTH_SHORT).show() }
             .setNegativeButton("Cancel", null).show()
     }
 

@@ -22,7 +22,7 @@ export default function Devices() {
         <button onClick={() => w.toggleDev(d.devId)} aria-pressed={on} aria-label={`${on ? 'Deselect' : 'Select'} ${d.name}`} className="flex min-w-0 flex-1 items-center gap-3 py-2 text-left">
           <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${on ? 'bg-brand text-white' : 'bg-soft text-brand'}`}>{on ? <Check size={20} /> : <DevIcon d={d} size={20} />}</span>
           <span className="min-w-0"><b className="block truncate font-semibold">{d.name}</b>
-            <small className="flex items-center gap-1.5 text-muted"><Dot on={d.online} />{d.online ? 'Online' : 'Offline'}{d.nApps ? ` · ${d.nApps} apps` : ''}</small></span>
+            <small className="flex items-center gap-1.5 text-muted"><Dot on={d.online} />{d.online ? 'Online' : 'Offline'}{d.nApps ? ` · ${d.nApps} apps` : ''}{d.online && d.prot && (d.prot.ok ? <span className="text-ok"> · Protected</span> : <span className="font-semibold text-danger" title={(d.prot.issues || []).join(', ')}> · Protection OFF</span>)}</small></span>
         </button>
         {!nested && <button onClick={() => setSheet({ cred: d.devId })} aria-label={`Details: ${d.name}`} className="rounded-lg p-2 hover:bg-soft"><KeyRound size={20} /></button>}
       </div>

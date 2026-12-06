@@ -27,6 +27,7 @@ import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import android.os.Environment
+import android.provider.Settings
 import java.util.concurrent.TimeUnit
 
 /** Keeps the phone connected to the FreeLock server, receives requests, relays screen + control.
@@ -75,7 +76,23 @@ class FreeLockService : Service() {
     }
 
     /** Called by the watchdog: if the socket silently died while the phone slept, reconnect now. */
-    fun ensureConnected() { handler.post { if (ws == null && !stopped) { tries = 0; connect() } } }
+    fun ensureConnected() { handler.post { if (ws == null && !stopped) { tries = 0; connect() } }; reportProt() }
+
+    /** Is protection really working on this phone? Tells the website (so the manager sees "Protection OFF"), and with always-on protection nags the person until it is fixed. */
+    fun reportProt() {
+        val issues = ArrayList<String>()
+        if (LockCode.cfg(this) == null) issues.add("No lock code set")
+        if (ControlService.instance == null) issues.add("Accessibility is OFF")
+        if (!(getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName)) issues.add("Battery saver may stop FreeLock")
+        runCatching { ws?.send(JSONObject().put("t", "prot").put("ok", issues.none { it != "Battery saver may stop FreeLock" }).put("issues", JSONArray(issues)).toString()) }
+        val nm = getSystemService(NotificationManager::class.java)
+        if (ControlService.instance == null && LockCode.always(this)) {
+            val i = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val pi = PendingIntent.getActivity(this, 20, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            nm.notify(20, NotificationCompat.Builder(this, "req").setSmallIcon(android.R.drawable.ic_lock_lock).setContentTitle("Protection is OFF")
+                .setContentText("Tap and turn on Accessibility > FreeLock").setPriority(NotificationCompat.PRIORITY_MAX).setOngoing(true).setContentIntent(pi).build())
+        } else nm.cancel(20)
+    }
 
     private fun hold(on: Boolean) {
         runCatching {
@@ -100,6 +117,7 @@ class FreeLockService : Service() {
                 State.update("Online - ready for connections", 0)
                 hold(false)
                 sendInventory(webSocket, false)
+                reportProt()
             }
             override fun onMessage(webSocket: WebSocket, text: String) { onMsg(text) }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { closed(webSocket) }

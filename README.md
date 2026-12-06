@@ -33,10 +33,15 @@ Environment variables on the server:
 ## How it works for you
 1. **Log in** on the website (email + password, or Google). The login is saved on that browser (90 days), so you are not asked again.
 2. **Add a device**: install FreeLock on the phone/PC (`https://YOUR-SERVER/download`) and **log in with the same account**. The device appears in *Devices* by itself. No ID or key to type. (Old devices: *Add > ID + key* moves them into your account.)
-3. **Settings > Lock code**: choose PIN or password (and fingerprint on phones). Only a salted hash is sent to the devices.
+3. **Settings > Lock code**: choose **PIN, password or pattern** (and fingerprint on phones). Only a salted hash is sent to the devices. Switch on **Always-on protection** and pick when the code is asked again (at once / 15 s / 1 min / 5 min).
 4. **Lock tab > Apps / Folders / Websites**: you see every app and folder found on ALL your devices. Tap *WhatsApp* > you get the list of devices that have it > tick the ones to lock > *Apply*. Closing WhatsApp on all of them = tick all.
 5. When someone opens a locked app on a phone, a lock screen asks for the code (or fingerprint). On a PC the app is paused and a window asks for the code; wrong code or Cancel = the app is closed.
 6. **Remote tab**: open any of your devices from anywhere (no second approval needed for your own account, unless the device owner switched on *Always ask*).
+
+## Always-on protection and rules for every device
+- **Lock tab > any app, folder or website > "Every device, now and in the future"**: one rule that every phone/PC of the account follows, including devices that join later. In *Apps*, the small layers button on each row opens the same device chooser (so WhatsApp can be closed on all devices at once).
+- **Settings > Always-on protection** (phones): FreeLock protects itself. Its own Settings page, the Accessibility list, and Uninstall / Force-stop screens ask for the lock code first; whoever does not know it is sent to the home screen. Five wrong codes = 30 seconds wait.
+- Every device reports its protection status. The *Devices* tab shows **Protected** or **Protection OFF** (e.g. Accessibility switched off, no lock code, PC not running as administrator). With always-on protection a phone also shows a "Protection is OFF" notification until Accessibility is turned back on.
 
 ## Phone (Android)
 Build the APK: push to GitHub > Actions > *Build Android APK* > Run workflow > your server URL > download `FreeLock-apk` > save as `agent/android/FreeLock.apk` > redeploy. Or Android Studio: *Build > Build APK* (`freelockServer=https://...` in `android/gradle.properties`).

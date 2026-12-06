@@ -28,7 +28,7 @@ const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k) || '');
 
 /* Account workspace: devices come from the server (one request). The last answer is cached, so the screen appears instantly. */
 export function useWorkspace() {
-  const [ready, setReady] = useState(false), [data, setData] = useState({ user: null, groups: [], devices: [] }), [selIds, setSelIds] = useState([]), [err, setErr] = useState('');
+  const [ready, setReady] = useState(false), [data, setData] = useState({ user: null, global: {}, groups: [], devices: [] }), [selIds, setSelIds] = useState([]), [err, setErr] = useState('');
   useEffect(() => {
     if (!getToken()) { location.replace('/login/'); return; }
     setData(read(CK, { user: null, groups: [], devices: [] })); setSelIds(read(SK, [])); setReady(true);
@@ -53,5 +53,5 @@ export function useWorkspace() {
     if (n.length) setSel(n);
   };
   const saveGroups = async gs => { setData(p => ({ ...p, groups: gs })); try { await api('/groups', { groups: gs }, 'PUT'); } catch (e) { setErr(e.message); } };
-  return { ready, user: data.user, list, groups, err, refresh, sel, setSel, toggleDev, toggleGroup, saveGroups, selected: list.filter(d => sel.includes(d.devId)) };
+  return { ready, user: data.user, global: data.global || {}, list, groups, err, refresh, sel, setSel, toggleDev, toggleGroup, saveGroups, selected: list.filter(d => sel.includes(d.devId)) };
 }

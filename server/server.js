@@ -17,7 +17,8 @@ const send = (ws, m, bin) => { if (ws.readyState === 1) ws.send(bin || typeof m 
 const entry = new mongoose.Schema({ n: String, p: String, on: { type: Boolean, default: true } }, { _id: false });
 const User = mongoose.model('User', new mongoose.Schema({
   email: { type: String, unique: true, index: true }, name: String, pw: String, googleId: { type: String, index: true, sparse: true },
-  lock: { mode: { type: String, default: 'none' }, salt: String, hash: String, fp: { type: Boolean, default: false } },   // the code people must type to open a locked app
+  lock: { mode: { type: String, default: 'none' }, salt: String, hash: String, fp: { type: Boolean, default: false }, always: { type: Boolean, default: false }, relock: { type: Number, default: 15 } },   // always = protection is enforced (anti-tamper, status reported); relock = seconds an app stays open after leaving it
+  global: { apps: [entry], folders: [entry], sites: [entry] },       // rules for ALL devices of the account (also devices that join later)   // the code people must type to open a locked app
   groups: [{ _id: false, id: String, name: String, ids: [String] }]
 }, { timestamps: true }));
 const Device = mongoose.model('Device', new mongoose.Schema({
@@ -41,7 +42,7 @@ const verify = tok => {
 };
 const needUser = (q, s, n) => { const uid = verify((q.headers.authorization || '').replace(/^Bearer /, '')); if (!uid) return s.status(401).json({ error: 'Please log in again' }); q.uid = uid; n(); };
 const LOCK_ITER = 20000;
-const lockOf = u => (u && u.lock && u.lock.hash && u.lock.mode !== 'none' ? { mode: u.lock.mode, salt: u.lock.salt, hash: u.lock.hash, iter: LOCK_ITER, fp: !!u.lock.fp } : null);
+const lockOf = u => (u && u.lock && u.lock.hash && u.lock.mode !== 'none' ? { mode: u.lock.mode, salt: u.lock.salt, hash: u.lock.hash, iter: LOCK_ITER, fp: !!u.lock.fp, always: !!u.lock.always, relock: Number.isFinite(u.lock.relock) ? u.lock.relock : 15 } : null);
 const cleanEmail = e => String(e || '').trim().toLowerCase().slice(0, 120);
 const okEmail = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 const normId = id => String(id || '').trim().toUpperCase();
@@ -55,10 +56,15 @@ async function auth(id, key) {
 /* ---------- live state ---------- */
 const agents = new Map(), viewers = new Map();
 const plain = d => (d.toObject ? d.toObject() : d);
-const policyOf = (d, user) => { const p = plain(d).policy || {}, m = a => (a || []).map(x => ({ n: x.n, p: x.p || '', on: x.on })); return { apps: m(p.apps), folders: m(p.folders), sites: m(p.sites), lock: lockOf(user) }; };
+const policyOf = (d, user) => {
+  const p = plain(d).policy || {}, g = (user && plain(user).global) || {};
+  const m = (a, ga) => { const own = (a || []).map(x => ({ n: x.n, p: x.p || '', on: x.on })), seen = new Set(own.map(x => x.n.toLowerCase()));
+    return own.concat((ga || []).filter(x => !seen.has(x.n.toLowerCase())).map(x => ({ n: x.n, p: x.p || '', on: x.on, all: true }))); };      // all = comes from the account-wide rules
+  return { apps: m(p.apps, g.apps), folders: m(p.folders, g.folders), sites: m(p.sites, g.sites), lock: lockOf(user) };
+};
 const ownerOf = d => (d.owner ? User.findById(d.owner).lean() : null);
 const pushPolicy = async d => { const a = agents.get(d.devId); if (a) send(a, { t: 'policy', policy: policyOf(d, await ownerOf(d)) }); };
-const pub = d => { const o = plain(d); return { devId: o.devId, name: o.name, type: o.type, online: agents.has(o.devId), lastIp: o.lastIp, lastSeen: o.lastSeen, policy: policyOf(o), access: 'key', nApps: (o.inventory && o.inventory.apps || []).length, nFolders: (o.inventory && o.inventory.folders || []).length }; };
+const pub = d => { const o = plain(d); return { devId: o.devId, name: o.name, type: o.type, online: agents.has(o.devId), lastIp: o.lastIp, lastSeen: o.lastSeen, policy: policyOf(o), access: 'key', prot: (meta.get(o.devId) || {}).prot || null, nApps: (o.inventory && o.inventory.apps || []).length, nFolders: (o.inventory && o.inventory.folders || []).length }; };
 /* ID only (no secret key): enough to ASK for a connection, never enough to read or change anything. */
 const pubLite = d => ({ devId: d.devId, name: d.name, type: d.type, online: agents.has(d.devId), policy: { apps: [], folders: [], sites: [] }, access: 'request' });
 
@@ -110,10 +116,11 @@ app.post('/api/auth/google', limit(15), wrap(async (q, s) => {
 }));
 
 /* everything the web app needs in ONE request */
+const gl = (u, k) => ((u.global || {})[k] || []).map(x => ({ n: x.n, p: x.p || '', on: x.on }));
 app.get('/api/me', needUser, wrap(async (q, s) => {
   const [u, ds] = await Promise.all([User.findById(q.uid).lean(), Device.find({ owner: q.uid }).sort({ createdAt: 1 }).select('-keyHash -inventory.apps.i').lean()]);
   if (!u) return s.status(401).json({ error: 'Please log in again' });
-  s.json({ user: { email: u.email, name: u.name, lock: { mode: (u.lock || {}).mode || 'none', fp: !!(u.lock || {}).fp, set: !!lockOf(u) } }, groups: u.groups || [], devices: ds.map(pub) });
+  s.json({ user: { email: u.email, name: u.name, lock: { mode: (u.lock || {}).mode || 'none', fp: !!(u.lock || {}).fp, always: !!(u.lock || {}).always, relock: Number.isFinite((u.lock || {}).relock) ? u.lock.relock : 15, set: !!lockOf(u) } }, global: { apps: gl(u, 'apps'), folders: gl(u, 'folders'), sites: gl(u, 'sites') }, groups: u.groups || [], devices: ds.map(pub) });
 }));
 app.get('/api/inventory', needUser, wrap(async (q, s) => {
   const ds = await Device.find({ owner: q.uid }).select('devId inventory.folders').lean(), out = {};
@@ -126,12 +133,15 @@ app.put('/api/groups', needUser, limit(60), wrap(async (q, s) => {
 }));
 /* the code (PIN or password) people must type to open a locked app / folder / website; pushed to every device of the account */
 app.put('/api/lock-code', needUser, limit(30), wrap(async (q, s) => {
-  const mode = ['none', 'pin', 'password'].includes(q.body.mode) ? q.body.mode : 'none', code = String(q.body.code || '');
+  const mode = ['none', 'pin', 'password', 'pattern'].includes(q.body.mode) ? q.body.mode : 'none', code = String(q.body.code || '');
   const u = await User.findById(q.uid); if (!u) return s.status(401).json({ error: 'Please log in again' });
   if (mode === 'pin' && !/^\d{4,8}$/.test(code)) return s.status(400).json({ error: 'PIN must be 4 to 8 digits' });
   if (mode === 'password' && code.length < 4) return s.status(400).json({ error: 'Password must have at least 4 characters' });
-  if (mode === 'none') u.lock = { mode: 'none', fp: false };
-  else { const salt = crypto.randomBytes(12).toString('hex'); u.lock = { mode, salt, hash: crypto.pbkdf2Sync(code, salt, LOCK_ITER, 32, 'sha256').toString('hex'), fp: !!q.body.fp }; }
+  if (mode === 'pattern' && !/^[0-8](-[0-8]){3,8}$/.test(code) || mode === 'pattern' && new Set(code.split('-')).size !== code.split('-').length) return s.status(400).json({ error: 'Pattern: join at least 4 different dots' });
+  const always = !!q.body.always, relock = [0, 15, 60, 300].includes(Number(q.body.relock)) ? Number(q.body.relock) : 15;
+  if (mode === 'none') u.lock = { mode: 'none', fp: false, always: false, relock: 15 };
+  else if (!code && u.lock && u.lock.hash && u.lock.mode === mode) { u.lock.fp = !!q.body.fp; u.lock.always = always; u.lock.relock = relock; u.markModified('lock'); }     // only the options changed: keep the saved code
+  else { if (!code) return s.status(400).json({ error: 'Enter the new code' }); const salt = crypto.randomBytes(12).toString('hex'); u.lock = { mode, salt, hash: crypto.pbkdf2Sync(code, salt, LOCK_ITER, 32, 'sha256').toString('hex'), fp: !!q.body.fp, always, relock }; }
   await u.save();
   (await Device.find({ owner: q.uid })).forEach(d => { const a = agents.get(d.devId); if (a) send(a, { t: 'policy', policy: policyOf(d, u) }); });
   s.json({ ok: true });
@@ -150,6 +160,13 @@ app.delete('/api/devices/:id', needUser, wrap(async (q, s) => {
 app.post('/api/lock', needUser, limit(120), wrap(async (q, s) => {
   const kind = ['apps', 'folders', 'sites'].includes(q.body.kind) ? q.body.kind : null, n = String(q.body.n || '').trim().slice(0, 200), pth = String(q.body.p || '').slice(0, 260), set = q.body.set || {};
   if (!kind || !n) return s.status(400).json({ error: 'Missing item' });
+  if (q.body.all !== undefined) {      // rule for ALL devices of the account, also devices added later: all = true | false | null (remove)
+    const u = await User.findById(q.uid); if (!u) return s.status(401).json({ error: 'Please log in again' });
+    const list = ((u.global || {})[kind] || []).filter(x => x.n.toLowerCase() !== n.toLowerCase()); if (q.body.all !== null) list.push({ n, p: pth, on: !!q.body.all });
+    u.global = { apps: u.global && u.global.apps || [], folders: u.global && u.global.folders || [], sites: u.global && u.global.sites || [] }; u.global[kind] = list; u.markModified('global'); await u.save();
+    (await Device.find({ owner: q.uid })).forEach(d => { const a = agents.get(d.devId); if (a) send(a, { t: 'policy', policy: policyOf(d, u) }); });
+    if (!Object.keys(set).length) return s.json({ ok: true, global: true });
+  }
   const ids = Object.keys(set).slice(0, 100), ds = await Device.find({ owner: q.uid, devId: { $in: ids } }).select('-inventory.apps.i');
   await Promise.all(ds.map(async d => {
     const list = (d.policy[kind] || []).filter(x => x.n.toLowerCase() !== n.toLowerCase()), v = set[d.devId];
@@ -195,7 +212,8 @@ app.get('/api/devices/:id/apps', needUser, limit(400), wrap(async (q, s) => {
   const d = await Device.findOne({ devId: normId(q.params.id), owner: q.uid }).select('devId policy').lean();
   if (!d) return s.status(404).json({ error: 'Device not found' });
   const all = await appsOf(d.devId), term = String(q.query.q || '').trim().toLowerCase().slice(0, 60);
-  const on = new Set(((d.policy || {}).apps || []).filter(x => x.on).map(x => x.n.toLowerCase()));
+  const own = ((d.policy || {}).apps || []), us = await User.findById(q.uid).select('global').lean();
+  const on = new Set([...(((us || {}).global || {}).apps || []), ...own].filter(x => x.on).map(x => x.n.toLowerCase()));      // the device's own locks + the all-devices locks
   let rows = q.query.kind === 'browsers' ? all.filter(a => BROWSER.test(a.k)) : term ? all.filter(a => a.k.includes(term)) : all;
   if (q.query.show === 'locked') rows = rows.filter(a => on.has(a.k));
   const offset = Math.max(0, parseInt(q.query.offset) || 0), lim = Math.min(40, Math.max(1, parseInt(q.query.limit) || 8));
@@ -344,6 +362,7 @@ wss.on('connection', (ws, req) => {
         else if (m.t === 'inv_err') invMeta.set(dev, { err: String(m.msg || 'Unknown problem').slice(0, 300) });
         else if (m.t === 'fsr') { const p = fsPend.get(m.rid); if (p && p.dev === dev) { clearTimeout(p.t); fsPend.delete(m.rid); p.res.json({ path: m.path || '', items: (m.items || []).slice(0, 500), err: m.err }); } }
         else if (m.t === 'answer') { const v = pend.get(m.rid); if (!v || v.dev !== dev) return; pend.delete(m.rid); v.rid = null; v.ok = !!m.ok; send(v, { t: 'consent', ok: v.ok, why: v.ok ? undefined : 'denied' }); tellAgent(dev); }
+        else if (m.t === 'prot') meta.set(dev, { ...(meta.get(dev) || {}), prot: { ok: !!m.ok, issues: (Array.isArray(m.issues) ? m.issues : []).slice(0, 6).map(x => String(x).slice(0, 80)), at: Date.now() } });
         else if (m.t === 'cfg') meta.set(dev, { ...(meta.get(dev) || {}), approve: !!m.approve });
         else if (m.t === 'end') { granted(dev).forEach(v => deny(v, 'ended')); tellAgent(dev); }
         else granted(dev).forEach(v => send(v, data.toString()));

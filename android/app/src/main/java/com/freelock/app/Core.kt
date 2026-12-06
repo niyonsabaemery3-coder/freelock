@@ -39,7 +39,26 @@ object LockCode {
         return t
     }
 
+    /** Protection is enforced (set on the website: "Always-on protection"). */
+    fun always(c: Context): Boolean = cfg(c)?.optBoolean("always") == true
+    /** Seconds an app stays open after you leave it (0 = lock again at once). */
+    fun relock(c: Context): Long = (cfg(c)?.optLong("relock", 15L) ?: 15L).coerceIn(0L, 3600L)
+
+    // too many wrong codes = wait 30 seconds (stops someone trying every code)
+    @Volatile private var fails = 0
+    @Volatile private var until = 0L
+    fun waitSecs(): Int = ((until - System.currentTimeMillis()) / 1000).toInt().coerceAtLeast(0) + (if (until > System.currentTimeMillis()) 1 else 0)
+    /** A full attempt (OK button, password, finished pattern): counts wrong tries. */
+    fun attempt(c: Context, code: String): Boolean {
+        if (waitSecs() > 0) return false
+        if (check(c, code)) { fails = 0; return true }
+        if (++fails >= 5) { fails = 0; until = System.currentTimeMillis() + 30_000L }
+        return false
+    }
+    fun failOnce() { if (++fails >= 5) { fails = 0; until = System.currentTimeMillis() + 30_000L } }
+
     fun check(c: Context, code: String): Boolean {
+        if (until > System.currentTimeMillis()) return false
         val l = cfg(c) ?: return false
         val h = pbkdf2(code.toByteArray(), l.optString("salt").toByteArray(), l.optInt("iter", 20000)).joinToString("") { "%02x".format(it) }
         return java.security.MessageDigest.isEqual(h.toByteArray(), l.optString("hash").toByteArray())

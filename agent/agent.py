@@ -66,6 +66,20 @@ def register(server, name, token):
     return cfg
 
 
+_FAIL = {'n': 0, 'until': 0.0}
+def try_code(code, err=None):
+    """A full attempt: 5 wrong tries = wait 30 seconds (stops someone trying every code)."""
+    now = time.time()
+    if now < _FAIL['until']:
+        if err is not None: err.set('Too many tries. Wait %d s' % (_FAIL['until'] - now + 1))
+        return False
+    if check_code(code): _FAIL['n'] = 0; return True
+    _FAIL['n'] += 1
+    if _FAIL['n'] >= 5: _FAIL['n'] = 0; _FAIL['until'] = now + 30
+    if err is not None: err.set('Too many tries. Wait 30 s' if _FAIL['until'] > now else 'Wrong code')
+    return False
+
+
 def check_code(code):
     lk = POLICY.get('lock')
     if not lk: return True
@@ -166,6 +180,18 @@ def app_proc(a):
 def procs_named(name):
     for p in psutil.process_iter(['name']):
         if (p.info['name'] or '').lower().removesuffix('.exe') == name: yield p
+
+
+def prot_report():
+    """Tells the website whether locking really works on this computer (websites and folders need administrator / root rights)."""
+    issues = []
+    try:
+        import ctypes
+        admin = (ctypes.windll.shell32.IsUserAnAdmin() != 0) if os.name == 'nt' else (os.geteuid() == 0)
+    except Exception: admin = False
+    if not admin: issues.append('Not running as administrator: website and folder locks may not work')
+    if not POLICY.get('lock'): issues.append('No lock code set')
+    return {'t': 'prot', 'ok': admin and not any(i.startswith('No lock') for i in issues), 'issues': issues}
 
 
 async def guard(core):
@@ -565,6 +591,7 @@ class Core:
                     self.ws = ws
                     await ws.send(json.dumps({'t': 'auth', 'role': 'agent', 'id': self.cfg['devId'], 'key': self.cfg['key'], 'approve': bool(self.cfg.get('approve')), 'v': 4}))
                     self.ui.emit('state', 'online', 'Online - ready for connections', 0, [])
+                    await ws.send(json.dumps(prot_report()))
                     task = asyncio.create_task(stream(ws, st, mon)); inv = asyncio.create_task(self.send_inventory(ws))
                     try:
                         async for raw in ws:
@@ -689,14 +716,17 @@ class Gui:
     def unlock_popup(self, name, lk):
         tk = self.tk; w = tk.Toplevel(self.root); w.title('FreeLock - locked'); w.configure(bg='white'); w.attributes('-topmost', True); w.resizable(False, False)
         tk.Label(w, text='This app is locked', font=('Segoe UI', 14, 'bold'), bg='white', fg=self.INK).pack(padx=28, pady=(18, 2))
-        tk.Label(w, text='%s\nEnter the %s to open it.' % (name, 'PIN' if lk.get('mode') == 'pin' else 'password'), bg='white', fg=self.MUTED, justify='center').pack(padx=28)
-        v, err = tk.StringVar(), tk.StringVar(); e = tk.Entry(w, textvariable=v, show='*', font=('Segoe UI', 16), justify='center', relief='solid', bd=1); e.pack(padx=28, pady=10, ipady=4)
+        tk.Label(w, text='%s\n%s to open it.' % (name, {'pin': 'Enter the PIN', 'pattern': 'Draw the pattern'}.get(lk.get('mode'), 'Enter the password')), bg='white', fg=self.MUTED, justify='center').pack(padx=28)
+        v, err = tk.StringVar(), tk.StringVar(); done = []
+        if lk.get('mode') == 'pattern':
+            e = self.pattern_pad(w, lambda code: (done.append(1), self.core.unlock_done(name, True), w.destroy()) if try_code(code, err) else None)
+        else:
+            e = tk.Entry(w, textvariable=v, show='*', font=('Segoe UI', 16), justify='center', relief='solid', bd=1); e.pack(padx=28, pady=10, ipady=4)
         tk.Label(w, textvariable=err, fg='#dc2626', bg='white').pack()
-        done = []
 
         def ok(_=None):
-            if check_code(v.get()): done.append(1); self.core.unlock_done(name, True); w.destroy()
-            else: err.set('Wrong code'); v.set('')
+            if try_code(v.get(), err): done.append(1); self.core.unlock_done(name, True); w.destroy()
+            else: v.set('')
 
         def no():
             if not done: done.append(1); self.core.unlock_done(name, False)
@@ -706,6 +736,32 @@ class Gui:
         tk.Button(b, text='Close the app', width=12, bg='#e2e8f0', relief='flat', command=no).pack(side='left', padx=6)
         e.bind('<Return>', ok); w.protocol('WM_DELETE_WINDOW', no)
         w.lift(); w.focus_force(); e.focus_force(); w.bell()
+
+    def pattern_pad(self, parent, on_done, size=210):
+        """3 x 3 dots: press, drag through at least 4 dots, release. on_done gets "0-1-2-5" (same as the website and the phone)."""
+        tk = self.tk; c = tk.Canvas(parent, width=size, height=size, bg='#f1f5f9', highlightthickness=0); c.pack(padx=28, pady=10)
+        cell, path, cur = size / 3, [], {}
+        pos = lambda i: ((i % 3 + .5) * cell, (i // 3 + .5) * cell)
+        def draw(x=None, y=None):
+            c.delete('all')
+            for k in range(1, len(path)): c.create_line(*pos(path[k - 1]), *pos(path[k]), fill=self.BRAND, width=5, capstyle='round')
+            if path and x is not None: c.create_line(*pos(path[-1]), x, y, fill=self.BRAND, width=5, capstyle='round')
+            for i in range(9):
+                px, py = pos(i); r = 11 if i in path else 7; c.create_oval(px - r, py - r, px + r, py + r, fill=self.BRAND if i in path else '#94a3b8', outline='')
+        def hit(x, y):
+            for i in range(9):
+                px, py = pos(i)
+                if (x - px) ** 2 + (y - py) ** 2 < (cell * .3) ** 2: return i
+        def down(e): path.clear(); move(e)
+        def move(e):
+            i = hit(e.x, e.y)
+            if i is not None and i not in path: path.append(i)
+            draw(e.x, e.y)
+        def up(e):
+            code = '-'.join(map(str, path)); n = len(path); path.clear(); draw()
+            if n: on_done(code if n >= 4 else '')
+        c.bind('<Button-1>', down); c.bind('<B1-Motion>', move); c.bind('<ButtonRelease-1>', up); draw()
+        return c
 
     def _field(self, f, label, var, copy, reveal=False):
         tk = self.tk

@@ -1,9 +1,9 @@
 'use client';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Check, Clock, Folder, Globe, LayoutGrid, Lock, LockOpen, Monitor, Plus, Search, Smartphone, Trash2 } from 'lucide-react';
+import { Check, Clock, Folder, Layers, Globe, LayoutGrid, Lock, LockOpen, Monitor, Plus, Search, Smartphone, Trash2 } from 'lucide-react';
 import Shell from '../../components/Shell';
 import AppList, { AppIcon } from '../../components/AppList';
-import { Empty, Select, Sheet, btn, btn2, card, inp } from '../../components/ui';
+import { Empty, Select, Sheet, Switch, btn, btn2, card, inp } from '../../components/ui';
 import { api, useWorkspace } from '../../lib/store';
 
 const TABS = [['apps', 'Apps', LayoutGrid, ''], ['folders', 'Folders', Folder, 'Add a folder, e.g. Documents'], ['sites', 'Websites', Globe, 'example.com']];
@@ -27,11 +27,17 @@ export default function LockPage() {
             if (tab === 'folders') (iv.folders || []).forEach(f => touch(f).has.add(d.devId));
       ((d.policy || {})[tab] || []).forEach(x => { const e = touch(x.n); e.has.add(d.devId); if (x.on) e.on.add(d.devId); });
     });
+    (w.global[tab] || []).forEach(x => { const e = touch(x.n); e.all = true; list.forEach(d => { e.has.add(d.devId); if (x.on) e.on.add(d.devId); }); });
     return [...m.values()].sort((a, b) => (b.on.size > 0) - (a.on.size > 0) || a.n.localeCompare(b.n));
-  }, [list, inv, tab]);
+  }, [list, inv, tab, w.global]);
   const shown = items.filter(i => lc(i.n).includes(lc(q.trim())) && (flt === 'all' || (flt === 'locked' ? i.on.size > 0 : i.on.size === 0)));
 
-  const send = async (item, set) => { setMsg(''); try { await api('/lock', { kind: tab, n: item.n, p: item.p, set }); await w.refresh(); } catch (e) { setMsg(e.message); } };
+  const send = async (item, set, all) => { setMsg(''); try { await api('/lock', { kind: tab, n: item.n, p: item.p, set, ...(all !== undefined ? { all } : {}) }); await w.refresh(); } catch (e) { setMsg(e.message); } };
+  /* an app row: the small button opens the same device chooser, so one app (e.g. WhatsApp) can be locked on several devices or on all of them at once */
+  const appMore = a => {
+    const on = new Set(list.filter(d => ((d.policy || {}).apps || []).some(x => x.on && lc(x.n) === lc(a.n))).map(d => d.devId)), g = (w.global.apps || []).some(x => lc(x.n) === lc(a.n) && x.on);
+    return <button onClick={() => setOpen({ n: a.n, p: a.p, has: new Set(list.map(d => d.devId)), on, pre: on, fresh: true, all: g })} aria-label={`Choose devices for ${a.n}`} className="mr-2 grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-soft text-brand"><Layers size={18} /></button>;
+  };
   const add = () => {
     const n = norm(tab, txt); if (!n) return;
     if (tab === 'sites' && !/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(n)) return setMsg('Enter a valid domain, e.g. example.com');
@@ -50,7 +56,7 @@ export default function LockPage() {
           <input className={inp + ' h-10 pl-10'} type="search" placeholder={`Search ${tab}`} aria-label={`Search ${tab}`} value={q} onChange={e => setQ(e.target.value)} /></div>
         {tab === 'apps' ? <>
           {list.length > 1 && <div className="mb-2"><Select label="Device" value={dev.devId} onChange={setAppDev} options={list.map(d => [d.devId, d.name + (d.online ? '' : ' (offline)')])} /></div>}
-          <AppList key={dev.devId} dev={dev} q={qd} show={flt === 'locked' ? 'locked' : 'all'} onError={setMsg} onChanged={w.refresh} />
+          <AppList key={dev.devId} dev={dev} q={qd} show={flt === 'locked' ? 'locked' : 'all'} onError={setMsg} onChanged={w.refresh} extra={appMore} />
           <p className="mt-3 px-1 text-xs text-muted">These are the apps installed on the device. Tick an app to lock it: whoever opens it is asked for the lock code you set in Settings. Changes reach online devices instantly.</p>
         </> : <>
         <form className="mb-3 flex gap-2" onSubmit={e => { e.preventDefault(); add(); }}>
@@ -75,19 +81,28 @@ export default function LockPage() {
 /* the list of devices that have this app/folder: choose which ones lock it, then Apply */
 function ItemSheet({ w, item, tab, onClose, onSave }) {
   const cand = w.list.filter(d => item.has.has(d.devId) || item.fresh);
-  const [pick, setPick] = useState(() => new Set(item.fresh ? w.sel : [...item.on]));
+  const [pick, setPick] = useState(() => new Set(item.pre || (item.fresh ? w.sel : [...item.on])));
   const flip = id => setPick(p => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const [everyone, setEveryone] = useState(!!item.all);
   const apply = async () => {
+    if (everyone) { await onSave(item, {}, true); return onClose(); }      // one rule for every device, now and in the future
     const set = {}; cand.forEach(d => { const was = item.on.has(d.devId), now = pick.has(d.devId); if (was !== now || (item.fresh && now)) set[d.devId] = now; });
-    if (Object.keys(set).length) await onSave(item, set); onClose();
+    if (item.all) await onSave(item, set, null);                            // it was an all-devices rule: turn that off, then lock only the chosen ones
+    else if (!Object.keys(set).length) return onClose();
+    else await onSave(item, set);
+    if (item.all) { const s2 = {}; cand.forEach(d => { if (pick.has(d.devId)) s2[d.devId] = true; }); if (Object.keys(s2).length) await onSave(item, s2); }
+    onClose();
   };
   const [opened, setOpened] = useState(''), [oerr, setOerr] = useState('');
   const openFor = async (d, minutes) => { setOerr(''); try { await api(`/devices/${d.devId}/allow`, { kind: tab, n: item.n, minutes }); setOpened(d.devId + minutes); } catch (e) { setOerr(e.message); } };
-  const remove = async () => { const set = {}; w.list.forEach(d => { set[d.devId] = null; }); await onSave(item, set); onClose(); };
+  const remove = async () => { const set = {}; w.list.forEach(d => { set[d.devId] = null; }); await onSave(item, set, item.all ? null : undefined); onClose(); };
   return (
     <Sheet title={item.n} onClose={onClose}>
       <p className="mb-2 text-sm text-muted">Choose the devices where <b>{item.n}</b> must be locked.{tab === 'sites' && ' Anyone who opens it in a browser sees "This website has been closed".'}</p>
-      <div className="mb-3 flex gap-2">
+      <div className="mb-3 flex items-start gap-3 rounded-2xl border border-line p-3">
+        <span className="min-w-0 flex-1"><b className="block text-sm">Every device, now and in the future</b><small className="text-muted">New phones and computers that join your account get this lock by themselves.</small></span>
+        <Switch on={everyone} onChange={() => setEveryone(!everyone)} label="Lock on every device" /></div>
+      <div className={`mb-3 flex gap-2 ${everyone ? 'pointer-events-none opacity-40' : ''}`}>
         <button className={btn2 + ' h-9 flex-1 text-sm'} onClick={() => setPick(new Set(cand.map(d => d.devId)))}>All</button>
         <button className={btn2 + ' h-9 flex-1 text-sm'} onClick={() => setPick(new Set())}>None</button></div>
       <div className={card + ' mb-3 divide-y divide-line'}>
@@ -107,7 +122,7 @@ function ItemSheet({ w, item, tab, onClose, onSave }) {
         {oerr && <p role="alert" className="mt-1 text-sm text-danger">{oerr}</p>}
         <p className="mt-1 text-xs text-muted">After that time it locks again by itself.</p>
       </div>}
-      <button className={btn + ' w-full'} onClick={apply}><Lock size={18} />Apply to {pick.size} device{pick.size === 1 ? '' : 's'}</button>
+      <button className={btn + ' w-full'} onClick={apply}><Lock size={18} />{everyone ? 'Apply to every device' : `Apply to ${pick.size} device${pick.size === 1 ? '' : 's'}`}</button>
       {!item.fresh && <button className={btn2 + ' mt-2 w-full text-danger'} onClick={remove}><Trash2 size={18} />Remove from lock list</button>}
     </Sheet>
   );

@@ -46,8 +46,9 @@ class ControlService : AccessibilityService() {
         runCatching { registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF)) }
         if (Prefs.devId(this).isNotEmpty()) runCatching { FreeLockService.start(this) }      // after a reboot Android starts this first: bring the connection up too
         State.onChange?.invoke()
+        FreeLockService.instance?.reportProt()
     }
-    override fun onUnbind(intent: Intent?): Boolean { instance = null; runCatching { unregisterReceiver(screenOff) }; overlay?.hide(); return super.onUnbind(intent) }
+    override fun onUnbind(intent: Intent?): Boolean { instance = null; FreeLockService.instance?.let { s -> main.postDelayed({ s.reportProt() }, 500) }; runCatching { unregisterReceiver(screenOff) }; overlay?.hide(); return super.onUnbind(intent) }
     override fun onInterrupt() {}
 
     fun policyChanged() {
@@ -77,24 +78,39 @@ class ControlService : AccessibilityService() {
         val pkg = e.packageName?.toString() ?: return
         if (pkg == packageName || pkg == "com.android.systemui" || pkg in imePkgs) return
         if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            if (pkg != current) {                                          // we left an app: it stays open for 15 seconds, then locks again
-                if (current.isNotEmpty()) allowed.keys.filter { it == current || it.startsWith("$current|") }.forEach { allowed[it] = System.currentTimeMillis() + 15_000 }
+            if (pkg != current) {                                          // we left an app: it stays open for the "ask again" time chosen on the website (default 15 s), then locks again
+                if (current.isNotEmpty()) allowed.keys.filter { it == current || it.startsWith("$current|") }.forEach { allowed[it] = System.currentTimeMillis() + LockCode.relock(this) * 1000 }
                 current = pkg
             }
-            if (needsLock(pkg)) lockScreen(label(pkg).ifEmpty { pkg }, pkg)
+            if (tamper(pkg)) lockScreen("FreeLock protection", "tamper", 120_000L)
+            else if (needsLock(pkg)) lockScreen(label(pkg).ifEmpty { pkg }, pkg)
             else scan(pkg, true)
         } else if (e.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             val now = SystemClock.uptimeMillis()
             if (now - lastScan < 600) return
             lastScan = now
-            if (needsLock(pkg)) lockScreen(label(pkg).ifEmpty { pkg }, pkg) else scan(pkg, false)
+            if (tamper(pkg)) lockScreen("FreeLock protection", "tamper", 120_000L)
+            else if (needsLock(pkg)) lockScreen(label(pkg).ifEmpty { pkg }, pkg) else scan(pkg, false)
         }
     }
 
-    private fun lockScreen(title: String, key: String) {
+    private fun lockScreen(title: String, key: String, openMs: Long = Long.MAX_VALUE) {
         val o = overlay ?: return
         if (o.showing) return
-        o.show(title, onUnlocked = { allowed[key] = Long.MAX_VALUE }, onClose = { performGlobalAction(GLOBAL_ACTION_HOME) })
+        o.show(title, onUnlocked = { allowed[key] = if (openMs == Long.MAX_VALUE) openMs else System.currentTimeMillis() + openMs }, onClose = { performGlobalAction(GLOBAL_ACTION_HOME) })
+    }
+
+    // ---------- always-on protection: FreeLock protects itself ----------
+    /** With "Always-on protection" ON, the screens that could switch FreeLock off (its Settings page, the Accessibility list, Uninstall / Force stop dialogs)
+     *  ask for the lock code first. Whoever does not know the code is sent back to the home screen. */
+    private val guarded = listOf("com.android.settings", "packageinstaller", "securitycenter", "com.samsung.android.lool", "com.samsung.android.sm", "coloros.safecenter", "oplus.battery", "systemmanager", "phonemanager", "com.vivo.permissionmanager", "iqoo.secure")
+    private fun tamper(pkg: String): Boolean {
+        if (!LockCode.always(this) || LockCode.cfg(this) == null || isOpen("tamper")) return false
+        val p = pkg.lowercase()
+        if (guarded.none { p.contains(it) }) return false
+        val me = label(packageName).ifEmpty { "freelock" }
+        val root = rootInActiveWindow ?: return false
+        return nodes(root, 250).any { n -> n.text?.toString()?.lowercase()?.contains(me) == true || n.contentDescription?.toString()?.lowercase()?.contains(me) == true }
     }
 
     private fun label(pkg: String): String = labels.getOrPut(pkg) {
