@@ -29,6 +29,11 @@ class MainActivity : ComponentActivity() {
     private var statusTv: TextView? = null
     private var permTv: TextView? = null
     private var endBtn: Button? = null
+    private var updTv: TextView? = null
+    private var updBar: android.widget.ProgressBar? = null
+    private var updBtn: Button? = null
+    private var updInfo: Updater.Info? = null
+    private var updBusy = false
     private val d by lazy { resources.displayMetrics.density }
     private fun dp(v: Int) = (v * d).toInt()
 
@@ -47,6 +52,7 @@ class MainActivity : ComponentActivity() {
         State.onChange = { refresh() }
         if (Prefs.devId(this).isNotEmpty() && FreeLockService.instance == null) runCatching { FreeLockService.start(this) }
         refresh()
+        if (Prefs.devId(this).isNotEmpty() && updTv != null) checkUpdate()
     }
 
     override fun onPause() { State.onChange = null; super.onPause() }
@@ -131,6 +137,11 @@ class MainActivity : ComponentActivity() {
     private fun main() {
         val box = page()
         box.addView(TextView(this).apply { text = "Linked to ${Prefs.email(context)}\nDevice ID: ${Prefs.devId(context)}"; setPadding(0, dp(6), 0, 0) })
+        // ---- updates ----
+        updTv = TextView(this).apply { setPadding(0, dp(12), 0, dp(4)); setTextColor(Color.parseColor("#334155")); text = "Version ${Updater.installedName(context)}" }
+        updBar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; visibility = android.view.View.GONE }
+        updBtn = Button(this).apply { text = "Check for updates"; setOnClickListener { if (updInfo != null) startUpdate() else checkUpdate(true) } }
+        box.addView(updTv); box.addView(updBar); box.addView(updBtn)
         statusTv = TextView(this).apply { setPadding(0, dp(14), 0, dp(6)); textSize = 16f; setTextColor(Color.BLACK) }
         box.addView(statusTv)
         endBtn = Button(this).apply { text = "Disconnect viewer"; setOnClickListener { FreeLockService.instance?.end() } }
@@ -138,6 +149,10 @@ class MainActivity : ComponentActivity() {
         box.addView(CheckBox(this).apply {
             text = "Always ask me before someone opens this phone"; isChecked = Prefs.approve(context); setPadding(0, dp(10), 0, dp(4))
             setOnCheckedChangeListener { _, on -> Prefs.setApprove(context, on); FreeLockService.instance?.setApprove(on) }
+        })
+        box.addView(CheckBox(this).apply {
+            text = "Stay reachable while the phone sleeps (uses a little more battery)"; isChecked = Prefs.keepAlive(context); setPadding(0, dp(4), 0, dp(4))
+            setOnCheckedChangeListener { _, on -> Prefs.setKeepAlive(context, on); FreeLockService.instance?.applyKeepAlive() }
         })
         permTv = TextView(this).apply { setPadding(0, dp(14), 0, 0); setTypeface(typeface, Typeface.BOLD) }
         box.addView(permTv)
@@ -147,7 +162,11 @@ class MainActivity : ComponentActivity() {
             if (!pm.isIgnoringBatteryOptimizations(packageName)) startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
             else Toast.makeText(this, "Already allowed", Toast.LENGTH_SHORT).show()
         }
-        perm(box, "3. Storage access", "Lets FreeLock list your folders so they can be locked from the list.") {
+        perm(box, "3. Display over other apps", "Lets your manager open an app on this phone from the website while the phone is in your pocket or at home.") {
+            if (!Settings.canDrawOverlays(this)) startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            else Toast.makeText(this, "Already allowed", Toast.LENGTH_SHORT).show()
+        }
+        perm(box, "4. Storage access", "Lets FreeLock list your folders so they can be locked from the list.") {
             if (Build.VERSION.SDK_INT >= 30) startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
             else requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE), 2)
         }
@@ -157,6 +176,38 @@ class MainActivity : ComponentActivity() {
         })
         box.addView(Button(this).apply { text = "Log out of this phone"; setOnClickListener { logout() } })
         refresh()
+    }
+
+    /** Asks the server if a newer FreeLock exists; shows "Update now" with a progress bar. */
+    private fun checkUpdate(manual: Boolean = false) {
+        if (updBusy) return
+        if (manual) updTv?.text = "Checking..."
+        Thread {
+            val info = Updater.latest(Prefs.server(this)); val mine = Updater.installed(this)
+            runOnUiThread {
+                if (info != null && info.code > mine) { updInfo = info; updTv?.text = "New version ${info.name} is ready (you have ${Updater.installedName(this)})"; updBtn?.text = "Update now" }
+                else { updInfo = null; updTv?.text = if (info == null && manual) "Cannot check now. Check your internet." else "You have the latest version (${Updater.installedName(this)})"; updBtn?.text = "Check for updates" }
+            }
+        }.start()
+    }
+
+    private fun startUpdate() {
+        val info = updInfo ?: return
+        if (updBusy) return
+        updBusy = true; updBtn?.isEnabled = false; updBar?.visibility = android.view.View.VISIBLE; updBar?.progress = 0
+        Thread {
+            try {
+                val f = Updater.download(this, Prefs.server(this), info) { p -> runOnUiThread { updBar?.progress = p; updTv?.text = "Downloading update... $p%" } }
+                runOnUiThread {
+                    updTv?.text = "100% - downloaded. Tap Install on the next screen."
+                    updBusy = false; updBtn?.isEnabled = true; updBtn?.text = "Install now"
+                    updBtn?.setOnClickListener { if (!Updater.install(this, f)) Toast.makeText(this, "Allow FreeLock to install apps, then press Install now again", Toast.LENGTH_LONG).show() }
+                    if (!Updater.install(this, f)) Toast.makeText(this, "Allow FreeLock to install apps, then press Install now again", Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { updBusy = false; updBtn?.isEnabled = true; updBar?.visibility = android.view.View.GONE; updTv?.text = "Update failed: ${e.message}"; updBtn?.text = "Update now" }
+            }
+        }.start()
     }
 
     /** Anyone holding the phone must know the lock code to unlink it (when a code is set). */

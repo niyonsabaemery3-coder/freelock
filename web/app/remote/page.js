@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Circle, Keyboard, Maximize2, Monitor, MonitorPlay, Smartphone, Square, SquareStack, Video } from 'lucide-react';
 import Shell from '../../components/Shell';
 import { Dot, Empty, btn, btn2, card } from '../../components/ui';
-import { getToken, useWorkspace, wsUrl } from '../../lib/store';
+import { getAs, getToken, useWorkspace, wsUrl } from '../../lib/store';
+import LaunchPanel from '../../components/LaunchPanel';
 
 const MSG = {
   connecting: 'Connecting...', waiting: 'Request sent. Waiting for the person on the device to press Accept.', offline: 'This device is offline. Start the FreeLock agent on it.',
@@ -13,7 +14,7 @@ const MSG = {
 export default function Remote() {
   const w = useWorkspace(), [id, setId] = useState(null), [st, setSt] = useState('idle');
   const cv = useRef(null), box = useRef(null), ws = useRef(null), kb = useRef(null), last = useRef(0), frame = useRef({ busy: false, next: null });
-  const [rec, setRec] = useState(false), [secs, setSecs] = useState(0), recorder = useRef(null), chunks = useRef([]), tick = useRef(null), recName = useRef('screen');
+  const [note, setNote] = useState(''), [rec, setRec] = useState(false), [secs, setSecs] = useState(0), recorder = useRef(null), chunks = useRef([]), tick = useRef(null), recName = useRef('screen');
 
   /* ---- screen recording: what is on the canvas is saved as a video file in this browser ---- */
   const stopRec = useCallback(() => { const r = recorder.current; recorder.current = null; clearInterval(tick.current); setRec(false); if (r && r.state !== 'inactive') r.stop(); }, []);
@@ -35,7 +36,7 @@ export default function Remote() {
   const connect = dId => {
         stop(); setId(dId); setSt('connecting');
     const sock = new WebSocket(wsUrl()); ws.current = sock; frame.current = { busy: false, next: null };
-    sock.onopen = () => sock.send(JSON.stringify({ t: 'auth', role: 'view', id: dId, token: getToken() }));
+    sock.onopen = () => sock.send(JSON.stringify({ t: 'auth', role: 'view', id: dId, token: getToken(), as: getAs() || undefined }));
     /* Only the NEWEST picture is drawn: if frames arrive faster than they can be shown, the old ones are skipped (still acknowledged), so the screen is never behind. */
     const draw = async () => {
       const f = frame.current; if (f.busy) return; f.busy = true;
@@ -62,6 +63,7 @@ export default function Remote() {
         else if (m.t === 'waiting') setSt('waiting');
         else if (m.t === 'consent') setSt(m.ok ? 'live' : 'denied');
         else if (m.t === 'error') setSt('error');
+        else if (m.t === 'launched') { setNote(m.ok ? `Opening ${m.n}...` : (m.msg || `Could not open ${m.n}`)); setTimeout(() => setNote(''), 5000); }
         return;
       }
     };
@@ -109,6 +111,7 @@ export default function Remote() {
             <button className={btn + ' flex-1 !bg-danger'} onClick={stop}><Square size={16} />Stop</button></div>
           <input ref={kb} aria-label="Type on remote device" autoCapitalize="off" autoComplete="off" className="absolute -left-[999px] opacity-0" value=""
             onChange={e => send({ t: 'type', text: e.target.value })} onKeyDown={e => { if (['Enter', 'Backspace'].includes(e.key)) { send({ t: 'key', k: e.key, down: true }); send({ t: 'key', k: e.key, down: false }); } }} />
+          {dev && <LaunchPanel dev={dev} send={send} note={note} />}
           <p className="mt-2 px-1 text-xs text-muted">Click or tap the screen to control it. The person at the device can end the session at any time.</p>
         </>}
       </>}

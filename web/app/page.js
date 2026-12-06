@@ -8,7 +8,7 @@ import { api, uid, useWorkspace } from '../lib/store';
 const DevIcon = ({ d, ...p }) => (d.type === 'phone' ? <Smartphone {...p} /> : <Monitor {...p} />);
 
 export default function Devices() {
-  const w = useWorkspace(), { list, sel } = w;
+  const w = useWorkspace(), { list, sel } = w, canManage = (w.scope || {}).perms?.settings !== false;
   const [q, setQ] = useState(''), [df, setDf] = useState('all'), [open, setOpen] = useState({}), [sheet, setSheet] = useState(null);
   const ql = q.trim().toLowerCase(), match = d => !ql || d.name.toLowerCase().includes(ql) || d.devId.toLowerCase().includes(ql);
   const groups = w.groups.map(g => { const ds = g.ids.map(i => list.find(d => d.devId === i)).filter(Boolean), hit = !ql || g.name.toLowerCase().includes(ql); return { g, ds, hit, vis: hit ? ds : ds.filter(match) }; }).filter(x => x.hit || x.vis.length);
@@ -22,7 +22,7 @@ export default function Devices() {
         <button onClick={() => w.toggleDev(d.devId)} aria-pressed={on} aria-label={`${on ? 'Deselect' : 'Select'} ${d.name}`} className="flex min-w-0 flex-1 items-center gap-3 py-2 text-left">
           <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${on ? 'bg-brand text-white' : 'bg-soft text-brand'}`}>{on ? <Check size={20} /> : <DevIcon d={d} size={20} />}</span>
           <span className="min-w-0"><b className="block truncate font-semibold">{d.name}</b>
-            <small className="flex items-center gap-1.5 text-muted"><Dot on={d.online} />{d.online ? 'Online' : 'Offline'}{d.nApps ? ` · ${d.nApps} apps` : ''}{d.online && d.prot && (d.prot.ok ? <span className="text-ok"> · Protected</span> : <span className="font-semibold text-danger" title={(d.prot.issues || []).join(', ')}> · Protection OFF</span>)}</small></span>
+            <small className="flex items-center gap-1.5 text-muted"><Dot on={d.online} />{d.online ? 'Online' : 'Offline'}{d.nApps ? ` · ${d.nApps} apps` : ''}{d.online && d.prot && (d.prot.ok ? <span className="text-ok"> · Protected</span> : <span className="font-semibold text-danger" title={(d.prot.issues || []).join(', ')}> · Protection OFF</span>)}{d.online && d.prot && d.prot.ver > 0 && d.prot.ver < ((w.latest || {})[d.prot.kind === 'agent' ? 'agent' : 'apk'] || 0) && <span className="font-semibold text-brand"> · Update available</span>}</small></span>
         </button>
         {!nested && <button onClick={() => setSheet({ cred: d.devId })} aria-label={`Details: ${d.name}`} className="rounded-lg p-2 hover:bg-soft"><KeyRound size={20} /></button>}
       </div>
@@ -35,7 +35,7 @@ export default function Devices() {
         <div className="relative min-w-0 flex-1"><Search size={18} className="absolute left-3 top-3 text-muted" />
           <input className={inp + ' h-10 pl-10'} type="search" placeholder="Search devices and groups" aria-label="Search devices and groups" value={q} onChange={e => setQ(e.target.value)} /></div>
         <Select label="Filter devices" value={df} onChange={setDf} options={[['all', 'All'], ['online', 'Online'], ['phone', 'Phones'], ['desktop', 'Desktops']]} />
-        <button className={btn + ' h-10 px-3'} onClick={() => setSheet('add')}><Plus size={18} />Add</button>
+        {canManage && <button className={btn + ' h-10 px-3'} onClick={() => setSheet('add')}><Plus size={18} />Add</button>}
       </div>
 
       {!list.length ? <Empty icon={Monitor} text="No devices yet. Tap Add, install FreeLock on a phone or PC and log in with this account." /> : <>
@@ -45,7 +45,7 @@ export default function Devices() {
         </div>
 
         <div className="mb-1 mt-3 flex min-h-9 items-center justify-between px-1 text-sm font-semibold text-muted">Groups
-          <button className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-brand hover:bg-soft" onClick={() => setSheet({ group: '' })}><Plus size={16} />New group</button></div>
+          {canManage && <button className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-brand hover:bg-soft" onClick={() => setSheet({ group: '' })}><Plus size={16} />New group</button>}</div>
         {groups.length ? <div className={card + ' divide-y divide-line'}>
           {groups.map(({ g, ds, hit, vis }) => {
             const n = ds.filter(d => sel.includes(d.devId)).length, st = !n ? 0 : n === ds.length ? 2 : 1, isOpen = open[g.id] || (!!ql && !hit);
@@ -146,7 +146,7 @@ function CredSheet({ w, id, onClose }) {
       <div className="mb-3 flex gap-2"><code className="flex h-11 min-w-0 flex-1 items-center truncate rounded-xl border border-line px-3 font-mono">{d.devId}</code>
         <button className={btn2 + ' px-3'} aria-label="Copy Device ID" onClick={() => copy(d.devId)}>{done ? <Check size={18} /> : <Copy size={18} />}</button></div>
       <p className="mb-3 text-sm text-muted">{d.type === 'phone' ? 'Phone' : 'Computer'} · {d.online ? 'online' : 'offline'} · {d.nApps || 0} apps and {d.nFolders || 0} folders known</p>
-      <button className={btn2 + ' mt-2 w-full text-danger'} onClick={async () => { await api('/devices/' + d.devId, null, 'DELETE'); w.setSel(w.sel.filter(x => x !== id)); await w.refresh(); onClose(); }}><Trash2 size={18} />Remove from my account</button>
+      {(w.scope || {}).perms?.settings !== false && <button className={btn2 + ' mt-2 w-full text-danger'} onClick={async () => { await api('/devices/' + d.devId, null, 'DELETE'); w.setSel(w.sel.filter(x => x !== id)); await w.refresh(); onClose(); }}><Trash2 size={18} />Remove from my account</button>}
     </Sheet>
   );
 }

@@ -6,7 +6,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.app.KeyguardManager
+import android.graphics.Bitmap
 import android.graphics.Path
+import android.view.Display
+import java.io.ByteArrayOutputStream
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -48,7 +52,7 @@ class ControlService : AccessibilityService() {
         State.onChange?.invoke()
         FreeLockService.instance?.reportProt()
     }
-    override fun onUnbind(intent: Intent?): Boolean { instance = null; FreeLockService.instance?.let { s -> main.postDelayed({ s.reportProt() }, 500) }; runCatching { unregisterReceiver(screenOff) }; overlay?.hide(); return super.onUnbind(intent) }
+    override fun onUnbind(intent: Intent?): Boolean { instance = null; shotsOn = false; FreeLockService.instance?.let { s -> main.postDelayed({ s.reportProt() }, 500) }; runCatching { unregisterReceiver(screenOff) }; overlay?.hide(); return super.onUnbind(intent) }
     override fun onInterrupt() {}
 
     fun policyChanged() {
@@ -200,7 +204,67 @@ class ControlService : AccessibilityService() {
                 }
             }
             "type" -> { val t = m.optString("text"); if (t.isNotEmpty()) editText { it + t } }
+            "launch" -> launchApp(m.optString("p"), m.optString("n"))
+            "wake" -> wake()
         }
+    }
+
+    // ---------- reaching a sleeping / pocketed phone ----------
+    /** Turns the screen on and swipes the lock screen up, so the manager sees the PIN pad (or the home screen when the phone has no screen lock). */
+    fun wake() {
+        FreeLockService.instance?.wakeScreen()
+        main.postDelayed({
+            if ((getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) {
+                val (sw, sh) = size(); gesture(sw / 2f, sh * 0.85f, sw / 2f, sh * 0.25f, 300)
+            }
+        }, 700)
+    }
+
+    /** Opens one app on the phone (from the website's app list), wherever the phone is. A locked app still asks for the code unless the manager opened it for a while. */
+    fun launchApp(pkgIn: String, name: String) {
+        wake()
+        val pm = packageManager
+        var pkg = pkgIn
+        if (pkg.isEmpty() || pm.getLaunchIntentForPackage(pkg) == null) {
+            pkg = runCatching { pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0).firstOrNull { it.loadLabel(pm).toString().equals(name, true) }?.activityInfo?.packageName }.getOrNull() ?: ""
+        }
+        val i = if (pkg.isNotEmpty()) pm.getLaunchIntentForPackage(pkg) else null
+        val ok = i != null && runCatching { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)); true }.getOrDefault(false)
+        FreeLockService.instance?.tell(JSONObject().put("t", "launched").put("n", name).put("ok", ok).put("msg", if (ok) "" else "Android blocked opening it. On the phone: FreeLock > allow \"Display over other apps\"."))
+    }
+
+    // ---------- screen without the "Start now" popup (Android 11+) ----------
+    // The accessibility service can take screenshots by itself, so a manager can look at the phone when nobody is there to tap Start now.
+    @Volatile private var shotsOn = false
+    private var lastShot: ByteArray? = null
+    fun startShots(): Boolean { if (Build.VERSION.SDK_INT < 30) return false; if (!shotsOn) { shotsOn = true; shotLoop() }; return true }
+    fun stopShots() { shotsOn = false; lastShot = null }
+    private fun shotLoop() {
+        if (!shotsOn || Build.VERSION.SDK_INT < 30) return
+        if (CaptureService.running) { main.postDelayed({ shotLoop() }, 1000); return }
+        runCatching {
+            takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                override fun onSuccess(r: ScreenshotResult) {
+                    Thread {
+                        try {
+                            val hb = r.hardwareBuffer
+                            val hw = Bitmap.wrapHardwareBuffer(hb, r.colorSpace)
+                            val soft = hw?.copy(Bitmap.Config.ARGB_8888, false); hw?.recycle(); hb.close()
+                            if (soft != null) {
+                                val k = minOf(1f, 1000f / maxOf(soft.width, soft.height))
+                                val small = if (k < 1f) Bitmap.createScaledBitmap(soft, (soft.width * k).toInt().coerceAtLeast(2), (soft.height * k).toInt().coerceAtLeast(2), true) else soft
+                                val out = ByteArrayOutputStream(); small.compress(Bitmap.CompressFormat.JPEG, 45, out)
+                                if (small !== soft) small.recycle(); soft.recycle()
+                                val b = out.toByteArray()
+                                if (lastShot == null || !lastShot!!.contentEquals(b)) { lastShot = b; FreeLockService.instance?.sendFrame(b) }
+                            }
+                        } catch (e: Throwable) { }
+                        main.postDelayed({ shotLoop() }, 350)
+                    }.start()
+                }
+                override fun onFailure(errorCode: Int) { main.postDelayed({ shotLoop() }, 1200) }
+            })
+        }.onFailure { main.postDelayed({ shotLoop() }, 2000) }
     }
 
     private fun gesture(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long) {

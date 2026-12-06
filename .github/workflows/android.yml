@@ -1,6 +1,7 @@
 name: Build Android APK
 # Run it: GitHub > Actions > "Build Android APK" > Run workflow > type your server URL.
-# Then download "FreeLock-apk" from the run, and put the file at agent/android/FreeLock.apk
+# Then download "FreeLock-apk" from the run and put BOTH files in agent/android/ (FreeLock.apk + version.json), then redeploy.
+# Phones that already have FreeLock then show "Update available" and update with a progress bar.
 on:
   workflow_dispatch:
     inputs:
@@ -18,8 +19,14 @@ jobs:
         with: { gradle-version: "8.9" }
       - name: Build
         working-directory: android
-        run: gradle assembleDebug -PfreelockServer="${{ github.event.inputs.server }}"
+        run: gradle assembleDebug -PfreelockServer="${{ github.event.inputs.server }}" -PversionCode=$((${{ github.run_number }} + 100))
+      - name: Version file (the server uses it to tell phones that an update exists)
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk FreeLock.apk
+          echo "{\"versionCode\": $((${{ github.run_number }} + 100)), \"versionName\": \"3.$((${{ github.run_number }} + 100))\"}" > version.json
       - uses: actions/upload-artifact@v4
         with:
           name: FreeLock-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            FreeLock.apk
+            version.json

@@ -19,6 +19,7 @@ except Exception as e:  # headless Linux etc.: the screen can still be viewed, i
     mouse = keyboard = Button = Key = None
     print('Note: mouse/keyboard control unavailable (%s)' % e)
 
+AGENT_VERSION = 5          # raise this number whenever the agent changes: computers then offer "Update now"
 CFG = os.path.expanduser('~/.freelock.json')
 HOSTS = r'C:\Windows\System32\drivers\etc\hosts' if os.name == 'nt' else '/etc/hosts'
 BEGIN, END = '# FreeLock begin', '# FreeLock end'
@@ -191,7 +192,7 @@ def prot_report():
     except Exception: admin = False
     if not admin: issues.append('Not running as administrator: website and folder locks may not work')
     if not POLICY.get('lock'): issues.append('No lock code set')
-    return {'t': 'prot', 'ok': admin and not any(i.startswith('No lock') for i in issues), 'issues': issues}
+    return {'t': 'prot', 'kind': 'agent', 'ver': AGENT_VERSION, 'ok': admin and not any(i.startswith('No lock') for i in issues), 'issues': issues}
 
 
 async def guard(core):
@@ -422,6 +423,83 @@ def handle(m, mon):
     elif t == 'type': keyboard.type(str(m.get('text', ''))[:200])
 
 
+# ---------------------------------------------------------------- open one app / keep the computer reachable
+def launch_app(n, p):
+    """Opens one app on this computer (chosen on the website). Returns (ok, message)."""
+    import shutil
+    try:
+        if os.name == 'nt':
+            if p and os.path.exists(p): os.startfile(p)
+            elif p and '!' in p: subprocess.Popen(['explorer.exe', 'shell:AppsFolder\\' + p])
+            else: subprocess.Popen('start "" "%s"' % (p or n), shell=True)
+        elif sys.platform == 'darwin':
+            subprocess.Popen(['open', p] if p and os.path.exists(p) else ['open', '-a', n])
+        else:
+            exe = p if p and os.path.exists(p) else shutil.which(p or '') or shutil.which(n.lower())
+            if exe: subprocess.Popen([exe], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else: subprocess.Popen(['gtk-launch', (p or n).lower()], start_new_session=True)
+        return True, ''
+    except Exception as e:
+        return False, 'Could not open it: %s' % e
+
+
+_awake = {'proc': None}
+def keep_awake():
+    """The computer does not go to sleep while FreeLock runs (the screen may still turn off), so you can reach it from anywhere."""
+    try:
+        if os.name == 'nt':
+            import ctypes; ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)      # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+        elif sys.platform == 'darwin' and not _awake['proc']:
+            _awake['proc'] = subprocess.Popen(['caffeinate', '-i'])
+        elif not _awake['proc']:
+            import shutil
+            if shutil.which('systemd-inhibit'): _awake['proc'] = subprocess.Popen(['systemd-inhibit', '--what=sleep:idle', '--who=FreeLock', '--why=Remote access', 'sleep', 'infinity'])
+    except Exception as e: print('Keep-awake not available:', e)
+
+
+def wake_screen():
+    """Moves the mouse a little: turns the screen on if only the display was asleep."""
+    try:
+        if mouse is not None:
+            x, y = mouse.position; mouse.position = (x + 1, y); mouse.position = (x, y)
+        if os.name == 'nt':
+            import ctypes; ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000002 | 0x00000001)   # ES_DISPLAY_REQUIRED once
+    except Exception: pass
+
+
+# ---------------------------------------------------------------- update (download with progress, then restart)
+def fetch_version(server):
+    try:
+        with urllib.request.urlopen(server.rstrip('/') + '/api/version', timeout=10) as r: return (json.loads(r.read().decode()) or {}).get('agent')
+    except Exception: return None
+
+
+def download_update(server, info, progress):
+    """Downloads the newest agent.py (progress 0..100), checks it, replaces this file and starts the new version."""
+    me = os.path.abspath(__file__); tmp = me + '.new'
+    with urllib.request.urlopen(server.rstrip('/') + '/agent/agent.py', timeout=30) as r:
+        total = int(r.headers.get('Content-Length') or info.get('size') or 0); got = 0; h = hashlib.sha256(); shown = -1
+        with open(tmp, 'wb') as f:
+            while True:
+                b = r.read(16384)
+                if not b: break
+                f.write(b); h.update(b); got += len(b)
+                pct = min(99, int(got * 100 / total)) if total else 0
+                if pct != shown: shown = pct; progress(pct)
+    if info.get('sha') and h.hexdigest() != info['sha']: os.remove(tmp); raise Exception('The downloaded file is damaged. Try again.')
+    compile(open(tmp, 'rb').read(), tmp, 'exec')                       # must be valid Python before it replaces the working one
+    try:                                                               # new libraries, if the update needs them
+        with urllib.request.urlopen(server.rstrip('/') + '/agent/requirements.txt', timeout=20) as r: req = os.path.join(os.path.dirname(me), 'requirements.txt'); open(req, 'wb').write(r.read())
+        subprocess.run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '-q', '-r', req], timeout=300)
+    except Exception: pass
+    os.replace(tmp, me); progress(100)
+
+
+def restart_self():
+    subprocess.Popen([sys.executable] + sys.argv, close_fds=True)
+    os._exit(0)
+
+
 # ---------------------------------------------------------------- core (network thread)
 class Core:
     """Talks to the server. `ui.emit(kind, *args)` must be thread-safe; the UI calls answer/end/set_approve."""
@@ -566,6 +644,19 @@ class Core:
             except asyncio.TimeoutError: pass
             self.scan_evt.clear()
 
+    async def watch_updates(self):
+        """Checks the server for a newer FreeLock now and every 6 hours; the window then shows "Update now"."""
+        while True:
+            info = await asyncio.to_thread(fetch_version, self.server)
+            if info and int(info.get('ver') or 0) > AGENT_VERSION: self.update_info = info; self.ui.emit('update', int(info['ver']))
+            await asyncio.sleep(6 * 3600)
+
+    def do_update(self, progress, done):
+        def run():
+            try: download_update(self.server, getattr(self, 'update_info', {}) or {}, progress); done(None)
+            except Exception as e: done(str(e))
+        threading.Thread(target=run, daemon=True).start()
+
     def answer(self, rid, ok): self._send({'t': 'answer', 'rid': rid, 'ok': bool(ok)})
     def end(self): self._send({'t': 'end'})
 
@@ -580,7 +671,7 @@ class Core:
         else:
             self.ui.emit('creds', self.cfg)
             if not self.cfg.get('email'): self.ui.emit('need_login', False)   # older install: offer to link it to the account (can be skipped)
-        asyncio.create_task(guard(self))
+        asyncio.create_task(guard(self)); asyncio.create_task(self.watch_updates()); keep_awake()
         url = self.server.replace('http', 'ws', 1) + '/ws'
         while True:
             self.st = st = {'n': 0, 'inflight': 0, 'times': [], 'lvl': 1, 'good': 0}
@@ -589,7 +680,7 @@ class Core:
                 self.ui.emit('state', 'connecting', 'Connecting...', 0, [])
                 async with websockets.connect(url, max_size=None, ping_interval=20, ping_timeout=60) as ws:
                     self.ws = ws
-                    await ws.send(json.dumps({'t': 'auth', 'role': 'agent', 'id': self.cfg['devId'], 'key': self.cfg['key'], 'approve': bool(self.cfg.get('approve')), 'v': 4}))
+                    await ws.send(json.dumps({'t': 'auth', 'role': 'agent', 'id': self.cfg['devId'], 'key': self.cfg['key'], 'approve': bool(self.cfg.get('approve')), 'v': 5}))
                     self.ui.emit('state', 'online', 'Online - ready for connections', 0, [])
                     await ws.send(json.dumps(prot_report()))
                     task = asyncio.create_task(stream(ws, st, mon)); inv = asyncio.create_task(self.send_inventory(ws))
@@ -605,6 +696,10 @@ class Core:
                             elif t == 'viewers':
                                 st['n'] = m['n']; st['inflight'] = 0; st['times'] = []
                                 self.ui.emit('state', 'busy' if m['n'] else 'online', ('Connected: %s' % ', '.join(m.get('ips') or ['someone'])) if m['n'] else 'Online - ready for connections', m['n'], m.get('ips') or [])
+                            elif t == 'launch' and st['n'] > 0:
+                                ok, msg = await asyncio.to_thread(launch_app, str(m.get('n', '')), str(m.get('p', '')))
+                                await ws.send(json.dumps({'t': 'launched', 'n': m.get('n', ''), 'ok': ok, 'msg': msg}))
+                            elif t == 'wake' and st['n'] > 0: wake_screen()
                             elif t == 'allow': TEMP[(m['kind'], str(m['n']).lower())] = time.time() + int(m['secs'])
                             elif t == 'fs': threading.Thread(target=self.do_fs, args=(m,), daemon=True).start()
                             elif t == 'request': self.ui.emit('request', m['rid'], m.get('ip', '?'), bool(m.get('keyed')))
@@ -675,6 +770,11 @@ class Gui:
         self.ask_v = tk.BooleanVar(value=False)
         tk.Checkbutton(f, text='Always ask me to Accept, even when the secret key is used', variable=self.ask_v, command=lambda: self.core.set_approve(self.ask_v.get()),
                        bg=self.BG, fg=self.INK, activebackground=self.BG, wraplength=390, justify='left').pack(anchor='w')
+        self.upd_f = tk.Frame(f, bg=self.BG); self.upd_v = tk.StringVar(value='Version %d' % AGENT_VERSION)
+        tk.Label(self.upd_f, textvariable=self.upd_v, bg=self.BG, fg=self.INK).pack(anchor='w')
+        from tkinter import ttk
+        self.upd_bar = ttk.Progressbar(self.upd_f, maximum=100, length=380); self.upd_b = tk.Button(self.upd_f, text='Update now', relief='flat', bg=self.BRAND, fg='white', command=self.start_update)
+        self.upd_b.pack(fill='x', ipady=4, pady=(4, 0))
         tk.Label(f, text='Locked apps ask for your lock code. Closing this window keeps FreeLock running in the background.', fg=self.MUTED, bg=self.BG, justify='left', wraplength=390).pack(anchor='w', pady=(10, 0))
         bar = tk.Frame(f, bg=self.BG); bar.pack(side='bottom', fill='x')
         tk.Button(bar, text='Hide', command=r.iconify, relief='flat', bg='#e2e8f0').pack(side='left')
@@ -796,10 +896,21 @@ class Gui:
             s, text, n, _ = a
             self.st_v.set(text); self.dot.config(fg={'online': '#16a34a', 'busy': '#2563eb', 'connecting': '#f59e0b', 'error': '#dc2626'}.get(s, '#94a3b8'))
             self.end_b.config(state='normal' if n else 'disabled')
+        elif kind == 'update': self.upd_v.set('New version %d is ready (you have %d)' % (a[0], AGENT_VERSION)); self.upd_f.pack(fill='x', pady=(10, 0))
         elif kind == 'request': self.popup(*a)
         elif kind == 'cancel':
             w = self.popups.pop(a[0], None)
             if w: w.destroy()
+
+    def start_update(self):
+        self.upd_b.config(state='disabled'); self.upd_bar.pack(fill='x', pady=(6, 0))
+        def prog(p): self.root.after(0, lambda: (self.upd_bar.config(value=p), self.upd_v.set('Downloading update... %d%%' % p)))
+        def done(err):
+            def ui():
+                if err: self.upd_v.set('Update failed: ' + err); self.upd_b.config(state='normal'); self.upd_bar.pack_forget()
+                else: self.upd_v.set('100% - restarting FreeLock...'); self.upd_bar.config(value=100); self.root.after(800, restart_self)
+            self.root.after(0, ui)
+        self.core.do_update(prog, done)
 
     def popup(self, rid, ip, keyed):
         tk = self.tk; w = tk.Toplevel(self.root); self.popups[rid] = w

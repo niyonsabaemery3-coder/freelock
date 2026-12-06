@@ -1,8 +1,9 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { Download, Fingerprint, KeyRound, LogOut, ShieldCheck } from 'lucide-react';
+import { Download, Fingerprint, KeyRound, LogOut, ShieldCheck, Users } from 'lucide-react';
 import Shell from '../../components/Shell';
 import { Select, Switch, btn, btn2, card, inp } from '../../components/ui';
+import AdminsPanel from '../../components/AdminsPanel';
 import PatternPad from '../../components/PatternPad';
 import { api, logout, useWorkspace } from '../../lib/store';
 
@@ -10,7 +11,7 @@ const MODES = [['pin', 'PIN'], ['password', 'Password'], ['pattern', 'Pattern'],
 const RELOCK = [['0', 'Lock again at once'], ['15', 'After 15 seconds'], ['60', 'After 1 minute'], ['300', 'After 5 minutes']];
 
 export default function SettingsPage() {
-  const w = useWorkspace(), cur = (w.user || {}).lock || {};
+  const w = useWorkspace(), cur = (w.user || {}).lock || {}, isOwner = (w.scope || {}).role !== 'admin';
   const [mode, setMode] = useState('pin'), [code, setCode] = useState(''), [fp, setFp] = useState(true), [always, setAlways] = useState(true), [relock, setRelock] = useState('15'), [msg, setMsg] = useState(''), [e, setE] = useState(''), [busy, setBusy] = useState(false);
   useEffect(() => { if (cur.set) { setMode(cur.mode); setFp(cur.fp); setAlways(!!cur.always); setRelock(String(cur.relock ?? 15)); } }, [cur.set, cur.mode, cur.fp, cur.always, cur.relock]);
   const sameMode = cur.set && cur.mode === mode;      // the saved code stays when only the options change
@@ -22,6 +23,8 @@ export default function SettingsPage() {
   };
   return (
     <Shell title="Settings" err={w.err}>
+      {!isOwner && <p className="mb-4 rounded-xl bg-soft px-3 py-2 text-sm">You are managing <b>{w.scope.ownerName || w.scope.ownerEmail}</b>'s devices with limited access. The lock code and admin list below belong to them.</p>}
+      {isOwner && <>
       <h2 className="mb-1 flex items-center gap-2 px-1 font-semibold"><KeyRound size={18} className="text-brand" />Lock code</h2>
       <p className="mb-2 px-1 text-sm text-muted">The code people must enter to open a locked app, folder or website on your devices.{cur.set ? ' A code is set.' : ' No code is set yet.'}</p>
       <div className={card + ' mb-6 p-3'}>
@@ -43,6 +46,10 @@ export default function SettingsPage() {
       </div>
       <h2 className="mb-1 flex items-center gap-2 px-1 font-semibold"><Download size={18} className="text-brand" />Install on a device</h2>
       <a href="/download" target="_blank" rel="noreferrer" className={btn2 + ' mb-6 w-full'}>Open the download page</a>
+      <h2 className="mb-1 flex items-center gap-2 px-1 font-semibold"><Users size={18} className="text-brand" />IT admins</h2>
+      <p className="mb-2 px-1 text-sm text-muted">People who may manage your devices too, with only the permissions you choose.</p>
+      <div className="mb-6"><AdminsPanel /></div>
+      </>}
       <h2 className="mb-1 px-1 font-semibold">Account</h2>
       <div className={card + ' p-3'}><p className="mb-3 truncate text-sm text-muted">{(w.user || {}).email}</p><button className={btn2 + ' w-full text-danger'} onClick={logout}><LogOut size={18} />Log out</button></div>
     </Shell>

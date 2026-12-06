@@ -38,15 +38,33 @@ Environment variables on the server:
 5. When someone opens a locked app on a phone, a lock screen asks for the code (or fingerprint). On a PC the app is paused and a window asks for the code; wrong code or Cancel = the app is closed.
 6. **Remote tab**: open any of your devices from anywhere (no second approval needed for your own account, unless the device owner switched on *Always ask*).
 
+## IT admins: let someone manage your devices without giving them your account
+- **Settings > IT admins** (owner only): add a person by their email (their own FreeLock login - they sign up or log in as usual) and choose what they may do: **Lock** (lock/unlock apps, folders, websites, rescan) and/or **Remote access** (view/control a screen, open apps). They never see or change your lock code, your other admins, or add/remove devices.
+- That person logs in to FreeLock with their own account. If they manage more than one account (their own plus any they were added to), an **account switcher** appears at the top of every page; they pick which one to work in. Every screen (Devices, Lock, Remote, Explore) then shows only what their permission allows - the Lock or Remote tab itself is hidden if they were not given that permission.
+- Nothing here bypasses a device owner's own control: the owner can remove an admin's access at any time, and an admin only ever uses the normal lock/remote features already described above - never a way to read someone's app data, messages or passwords.
+
 ## Always-on protection and rules for every device
 - **Lock tab > any app, folder or website > "Every device, now and in the future"**: one rule that every phone/PC of the account follows, including devices that join later. In *Apps*, the small layers button on each row opens the same device chooser (so WhatsApp can be closed on all devices at once).
 - **Settings > Always-on protection** (phones): FreeLock protects itself. Its own Settings page, the Accessibility list, and Uninstall / Force-stop screens ask for the lock code first; whoever does not know it is sent to the home screen. Five wrong codes = 30 seconds wait.
 - Every device reports its protection status. The *Devices* tab shows **Protected** or **Protection OFF** (e.g. Accessibility switched off, no lock code, PC not running as administrator). With always-on protection a phone also shows a "Protection is OFF" notification until Accessibility is turned back on.
 
+## Updates (phones and computers)
+- Build the APK with the GitHub workflow (or Android Studio with `-PversionCode=<higher number>`). Upload **both** `FreeLock.apk` and `version.json` to `agent/android/`, redeploy.
+- Phones that already have FreeLock show **"New version ... is ready" > Update now**: a progress bar goes from 0% to 100%, the file is checked (SHA-256), then Android's installer opens. The Devices tab shows **Update available** next to devices that are behind.
+- Computers: when you raise `AGENT_VERSION` in `agent/agent.py` and redeploy, the FreeLock window shows **Update now** with a progress bar, then restarts by itself.
+- **Important:** Android only accepts an update signed with the same key as the installed app. All builds now use `android/freelock-update.jks`. Keep that file (replace it with your own key once, before you install FreeLock on real phones, and keep the repo private). A phone that has an older FreeLock signed with another key must be uninstalled once.
+
+## Reaching a phone/PC that is asleep or left at home
+- **Phone:** FreeLock holds the CPU and Wi-Fi awake while the screen is off (checkbox *Stay reachable while the phone sleeps*, on by default; costs some battery). When you connect from the website the screen is switched on and the lock screen is swiped up, so you see the phone's PIN pad.
+- **No "Start now" popup on Android 11+:** the accessibility service takes the screenshots itself (about 3 per second), so nobody has to tap anything at home. Older Android still needs the tap.
+- **Remote > Open an app on [device]:** tap an app icon and it opens on the device (a locked app opens for 10 minutes for you, the owner). Needs *Display over other apps* on the phone (item 3 on the main screen) on many brands.
+- **PC:** FreeLock keeps the computer from going to sleep while it runs (the screen may still turn off; moving the mouse remotely wakes it).
+- Limits: a phone that is switched off, in flight mode, out of battery, or killed by the brand's aggressive battery manager cannot be reached (turn on Autostart / "no restrictions" for FreeLock). A phone with a screen lock still needs its own PIN typed once. Opening one app does not hide the rest of the screen: Android cannot share a single app without special system rights.
+
 ## Phone (Android)
 Build the APK: push to GitHub > Actions > *Build Android APK* > Run workflow > your server URL > download `FreeLock-apk` > save as `agent/android/FreeLock.apk` > redeploy. Or Android Studio: *Build > Build APK* (`freelockServer=https://...` in `android/gradle.properties`).
 
-On the phone: open the APK, **log in**, then tap *Allow* on the 3 items shown on the main screen:
+On the phone: open the APK, **log in**, then tap *Allow* on the items shown on the main screen (Accessibility, Always running, Display over other apps, Storage):
 1. **Accessibility > FreeLock > ON** (locks + remote control). Android does not allow an app to switch this on by itself.
 2. **Always running** (battery optimisation off). On Xiaomi / Tecno / Infinix / Oppo / Vivo / Huawei also switch on *Autostart*.
 3. **Storage** (All files access): lets FreeLock list your folders.

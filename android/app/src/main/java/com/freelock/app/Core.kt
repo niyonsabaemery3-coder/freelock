@@ -20,6 +20,9 @@ object Prefs {
     fun policy(c: Context): String = sp(c).getString("policy", "{}") ?: "{}"
     fun saveCreds(c: Context, server: String, id: String, key: String, email: String) =
         sp(c).edit().putString("server", server).putString("devId", id).putString("key", key).putString("email", email).apply()
+    /** Keep the connection alive while the phone sleeps (so the manager can still reach it). Uses a little more battery. */
+    fun keepAlive(c: Context): Boolean = sp(c).getBoolean("keepAlive", true)
+    fun setKeepAlive(c: Context, on: Boolean) = sp(c).edit().putBoolean("keepAlive", on).apply()
     fun setApprove(c: Context, on: Boolean) = sp(c).edit().putBoolean("approve", on).apply()
     fun setPolicy(c: Context, json: String) = sp(c).edit().putString("policy", json).apply()
     fun draftServer(c: Context, s: String) = sp(c).edit().putString("draftServer", s).apply()

@@ -45,6 +45,8 @@ class FreeLockService : Service() {
     private var iconsSent = false
     private var tries = 0
     private var wake: PowerManager.WakeLock? = null
+    private var alive: PowerManager.WakeLock? = null
+    private var wifi: android.net.wifi.WifiManager.WifiLock? = null
     private val handler = Handler(Looper.getMainLooper())
     private val client = OkHttpClient.Builder().pingInterval(25, TimeUnit.SECONDS).connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
     private val net = object : ConnectivityManager.NetworkCallback() {
@@ -70,13 +72,14 @@ class FreeLockService : Service() {
             .setContentTitle("FreeLock is protecting this phone").setOngoing(true).setContentIntent(open).setPriority(NotificationCompat.PRIORITY_MIN).build()
         ServiceCompat.startForeground(this, 1, n, if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
         stopped = false
+        applyKeepAlive()
         if (ws == null) connect()
         Watchdog.schedule(this)
         return START_STICKY
     }
 
     /** Called by the watchdog: if the socket silently died while the phone slept, reconnect now. */
-    fun ensureConnected() { handler.post { if (ws == null && !stopped) { tries = 0; connect() } }; reportProt() }
+    fun ensureConnected() { applyKeepAlive(); handler.post { if (ws == null && !stopped) { tries = 0; connect() } }; reportProt() }
 
     /** Is protection really working on this phone? Tells the website (so the manager sees "Protection OFF"), and with always-on protection nags the person until it is fixed. */
     fun reportProt() {
@@ -84,7 +87,7 @@ class FreeLockService : Service() {
         if (LockCode.cfg(this) == null) issues.add("No lock code set")
         if (ControlService.instance == null) issues.add("Accessibility is OFF")
         if (!(getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName)) issues.add("Battery saver may stop FreeLock")
-        runCatching { ws?.send(JSONObject().put("t", "prot").put("ok", issues.none { it != "Battery saver may stop FreeLock" }).put("issues", JSONArray(issues)).toString()) }
+        runCatching { ws?.send(JSONObject().put("t", "prot").put("kind", "apk").put("ver", Updater.installed(this)).put("ok", issues.none { it != "Battery saver may stop FreeLock" }).put("issues", JSONArray(issues)).toString()) }
         val nm = getSystemService(NotificationManager::class.java)
         if (ControlService.instance == null && LockCode.always(this)) {
             val i = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -93,6 +96,34 @@ class FreeLockService : Service() {
                 .setContentText("Tap and turn on Accessibility > FreeLock").setPriority(NotificationCompat.PRIORITY_MAX).setOngoing(true).setContentIntent(pi).build())
         } else nm.cancel(20)
     }
+
+    /** Keeps the CPU and the Wi-Fi radio awake while the screen is off, so the connection to the server does not die in Doze and the manager can reach a phone left at home.
+     *  Renewed by the watchdog. Can be switched off in the app (more battery saved, but a sleeping phone may then be unreachable). */
+    @Suppress("DEPRECATION")
+    fun applyKeepAlive() {
+        runCatching {
+            if (Prefs.keepAlive(this)) {
+                if (alive == null) alive = (getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "freelock:alive").apply { setReferenceCounted(false) }
+                alive?.acquire(6 * 3600_000L)
+                if (wifi == null) wifi = (applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager).createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "freelock:wifi").apply { setReferenceCounted(false) }
+                if (wifi?.isHeld != true) wifi?.acquire()
+            } else {
+                if (alive?.isHeld == true) alive?.release()
+                if (wifi?.isHeld == true) wifi?.release()
+            }
+        }
+    }
+
+    /** Switches the screen on for a while (a manager is opening this phone). */
+    @Suppress("DEPRECATION")
+    fun wakeScreen() {
+        runCatching {
+            val w = (getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE, "freelock:screen")
+            w.acquire(20_000L)
+        }
+    }
+
+    fun tell(j: JSONObject) { runCatching { ws?.send(j.toString()) } }
 
     private fun hold(on: Boolean) {
         runCatching {
@@ -157,14 +188,17 @@ class FreeLockService : Service() {
                 if (n > 0) {
                     hold(true)
                     State.update("Connected: someone is viewing this phone", n)
-                    // Android always needs a tap on its own "Start now" dialog before the screen can be shared (cannot be skipped).
-                    if (!CaptureService.running && !CaptureService.pending && !prompted) {
+                    wakeScreen()
+                    // Android 11+: the accessibility service takes the screenshots itself, so nobody has to tap "Start now" (the phone can be at home).
+                    // Older phones: Android always needs a tap on its own "Start now" dialog (cannot be skipped).
+                    val unattended = ControlService.instance?.startShots() == true
+                    if (!unattended && !CaptureService.running && !CaptureService.pending && !prompted) {
                         prompted = true
                         notifyAction(11, "Your manager opened this phone", "Tap to start sharing your screen",
                             Intent(this, RequestActivity::class.java).putExtra("mode", "capture").putExtra("ip", "?"))
                     }
                 } else {
-                    prompted = false; hold(false)
+                    prompted = false; hold(false); ControlService.instance?.stopShots()
                     State.update("Online - ready for connections", 0)
                     stopCapture()
                 }
@@ -212,7 +246,7 @@ class FreeLockService : Service() {
         try { startActivity(i) } catch (e: Exception) { /* blocked in background: the notification does the job */ }
     }
 
-    private fun stopCapture() { stopService(Intent(this, CaptureService::class.java)) }
+    private fun stopCapture() { ControlService.instance?.stopShots(); stopService(Intent(this, CaptureService::class.java)) }
 
     fun answer(rid: String, ok: Boolean) {
         getSystemService(NotificationManager::class.java).cancel(10)
@@ -227,7 +261,7 @@ class FreeLockService : Service() {
     override fun onDestroy() {
         stopped = true; instance = null
         runCatching { (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(net) }
-        hold(false)
+        hold(false); runCatching { if (alive?.isHeld == true) alive?.release(); if (wifi?.isHeld == true) wifi?.release() }
         ws?.close(1000, null); ws = null
         if (Prefs.devId(this).isNotEmpty()) Watchdog.schedule(this, 3_000L)     // the system stopped us: come back
         super.onDestroy()

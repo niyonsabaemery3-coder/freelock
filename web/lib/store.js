@@ -4,18 +4,21 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 export const API = process.env.NEXT_PUBLIC_API || '';
 export const wsUrl = () => (API ? API.replace(/^http/, 'ws') : (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host) + '/ws';
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-const TK = 'freelock.token', CK = 'freelock.cache.v2', SK = 'freelock.sel.v2';
+const TK = 'freelock.token', CK = 'freelock.cache.v2', SK = 'freelock.sel.v2', AK = 'freelock.as';
+export const getAs = () => { try { return localStorage.getItem(AK) || ''; } catch { return ''; } };
+export const setAs = id => { try { id ? localStorage.setItem(AK, id) : localStorage.removeItem(AK); } catch {} location.reload(); };
 
 /* ---- session: the login is saved once on this browser, so you are not asked again (90 days) ---- */
 export const getToken = () => { try { return localStorage.getItem(TK) || ''; } catch { return ''; } };
 export const setSession = s => { try { localStorage.setItem(TK, s.token); } catch {} };
-export const logout = () => { try { localStorage.removeItem(TK); localStorage.removeItem(CK); localStorage.removeItem(SK); } catch {} location.replace('/login/'); };
+export const logout = () => { try { localStorage.removeItem(TK); localStorage.removeItem(CK); localStorage.removeItem(SK); localStorage.removeItem(AK); } catch {} location.replace('/login/'); };
 
 export async function api(p, body, method) {
-  const tok = getToken();
+  const tok = getToken(), as = getAs();
   let r;
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
-  try { r = await fetch(API + '/api' + p, { method: method || (body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', ...(tok ? { Authorization: 'Bearer ' + tok } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: ctl.signal }); }
+  const url = API + '/api' + p + (as ? (p.includes('?') ? '&' : '?') + 'as=' + encodeURIComponent(as) : '');
+  try { r = await fetch(url, { method: method || (body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', ...(tok ? { Authorization: 'Bearer ' + tok } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: ctl.signal }); }
   catch (e) { throw new Error(e && e.name === 'AbortError' ? 'The server is taking too long to answer. Wait a few seconds and try again (free hosting can need up to 30 seconds to wake up).' : 'Cannot reach the server. Check your internet connection, then reload this page.'); }
   finally { clearTimeout(timer); }
   const j = await r.json().catch(() => ({}));
@@ -53,5 +56,5 @@ export function useWorkspace() {
     if (n.length) setSel(n);
   };
   const saveGroups = async gs => { setData(p => ({ ...p, groups: gs })); try { await api('/groups', { groups: gs }, 'PUT'); } catch (e) { setErr(e.message); } };
-  return { ready, user: data.user, global: data.global || {}, list, groups, err, refresh, sel, setSel, toggleDev, toggleGroup, saveGroups, selected: list.filter(d => sel.includes(d.devId)) };
+  return { ready, user: data.user, scope: data.scope || { role: 'owner', perms: { lock: true, remote: true, settings: true } }, latest: data.latest || {}, global: data.global || {}, list, groups, err, refresh, sel, setSel, toggleDev, toggleGroup, saveGroups, selected: list.filter(d => sel.includes(d.devId)) };
 }
