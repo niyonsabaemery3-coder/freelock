@@ -4,7 +4,7 @@ import { ArrowLeft, Circle, Keyboard, Maximize2, Monitor, MonitorPlay, Smartphon
 import Shell from '../../components/Shell';
 import { Dot, Empty, btn, btn2, card } from '../../components/ui';
 import { getAs, getToken, useWorkspace, wsUrl } from '../../lib/store';
-import LaunchPanel from '../../components/LaunchPanel';
+import RemoteDesktop from '../../components/RemoteDesktop';
 
 const MSG = {
   connecting: 'Connecting...', waiting: 'Request sent. Waiting for the person on the device to press Accept.', offline: 'This device is offline. Start the FreeLock agent on it.',
@@ -101,6 +101,35 @@ export default function Remote() {
   rec_.current = rec; recName.current = (dev && dev.name || 'screen').replace(/[^\w-]+/g, '_');
 
   const keyEv = (e, down) => { if (!live) return; e.preventDefault(); send({ t: 'key', k: e.key, down }); };
+  const screen = (
+      <div ref={box} className={live ? 'relative rounded-2xl border border-line bg-black p-1' : 'hidden'}>
+          {live && typeof MediaRecorder !== 'undefined' && <div className="absolute right-3 top-3 z-10 flex items-center gap-2 rounded-full bg-black/60 py-1 pl-3 pr-1 text-white">
+            {rec && <span role="status" className="flex items-center gap-1.5 text-xs font-semibold tabular-nums"><span className="h-2 w-2 animate-pulse rounded-full bg-red-500" />{String(Math.floor(secs / 60)).padStart(2, '0')}:{String(secs % 60).padStart(2, '0')}</span>}
+            <button onClick={rec ? stopRec : startRec} aria-label={rec ? 'Stop recording and save' : 'Record this screen'} title={rec ? 'Stop and save the video' : 'Record this screen'} className="grid h-8 w-8 place-items-center rounded-full hover:bg-white/20">{rec ? <Square size={16} className="fill-red-500 text-red-500" /> : <Video size={18} />}</button></div>}
+          <canvas ref={cv} tabIndex={0} aria-label={`Remote screen of ${dev ? dev.name : 'device'}`} className="mx-auto block max-h-[65dvh] max-w-full cursor-crosshair touch-none select-none outline-none"
+            onPointerMove={e => { const n = Date.now(); if (n - last.current > 25) { last.current = n; send({ t: 'move', ...pos(e) }); } }}
+            onPointerDown={e => { e.currentTarget.focus(); e.currentTarget.setPointerCapture(e.pointerId); send({ t: 'down', b: e.button, ...pos(e) }); }}
+            onPointerUp={e => send({ t: 'up', b: e.button, ...pos(e) })}
+            onWheel={e => send({ t: 'wheel', dy: e.deltaY })} onContextMenu={e => e.preventDefault()}
+            onKeyDown={e => keyEv(e, true)} onKeyUp={e => keyEv(e, false)} />
+        </div>
+  );
+  const controls = (
+      <>
+        {live && <>
+          {dev && dev.type === 'phone' && <div className="mt-3 flex gap-2">
+            {[['back', 'Back', ArrowLeft], ['home', 'Home', Circle], ['recents', 'Recent apps', SquareStack]].map(([a, t, I]) => <button key={a} className={btn2 + ' flex-1'} onClick={() => send({ t: 'nav', a })}><I size={18} />{t}</button>)}</div>}
+          <div className="mt-3 flex gap-2">
+            <button className={btn2 + ' flex-1'} onClick={() => kb.current && kb.current.focus()}><Keyboard size={18} />Keyboard</button>
+            <button className={btn2 + ' flex-1'} onClick={() => box.current && box.current.requestFullscreen && box.current.requestFullscreen()}><Maximize2 size={18} />Full screen</button>
+            <button className={btn + ' flex-1 !bg-danger'} onClick={stop}><Square size={16} />Stop</button></div>
+          <input ref={kb} aria-label="Type on remote device" autoCapitalize="off" autoComplete="off" className="absolute -left-[999px] opacity-0" value=""
+            onChange={e => send({ t: 'type', text: e.target.value })} onKeyDown={e => { if (['Enter', 'Backspace'].includes(e.key)) { send({ t: 'key', k: e.key, down: true }); send({ t: 'key', k: e.key, down: false }); } }} />
+          <p className="mt-2 px-1 text-xs text-muted">Click or tap the screen to control it. The person at the device can end the session at any time.</p>
+        </>}
+      </>
+  );
+  const desk = !inviteId && !!dev && st !== 'idle';
   return (
     <Shell title={inviteId ? 'Shared device' : 'Remote'} err={w.err || inviteError} publicAccess={!!inviteId || !!inviteError}>
       {inviteId ? <div className={card + ' mb-3 p-4'}>
@@ -121,29 +150,7 @@ export default function Remote() {
         </div>
       </>}
       {MSG[st] && <p role="status" className="mb-3 rounded-xl bg-soft px-3 py-2 text-sm">{MSG[st]}</p>}
-      <div ref={box} className={live ? 'relative rounded-2xl border border-line bg-black p-1' : 'hidden'}>
-          {live && typeof MediaRecorder !== 'undefined' && <div className="absolute right-3 top-3 z-10 flex items-center gap-2 rounded-full bg-black/60 py-1 pl-3 pr-1 text-white">
-            {rec && <span role="status" className="flex items-center gap-1.5 text-xs font-semibold tabular-nums"><span className="h-2 w-2 animate-pulse rounded-full bg-red-500" />{String(Math.floor(secs / 60)).padStart(2, '0')}:{String(secs % 60).padStart(2, '0')}</span>}
-            <button onClick={rec ? stopRec : startRec} aria-label={rec ? 'Stop recording and save' : 'Record this screen'} title={rec ? 'Stop and save the video' : 'Record this screen'} className="grid h-8 w-8 place-items-center rounded-full hover:bg-white/20">{rec ? <Square size={16} className="fill-red-500 text-red-500" /> : <Video size={18} />}</button></div>}
-          <canvas ref={cv} tabIndex={0} aria-label={`Remote screen of ${dev ? dev.name : 'device'}`} className="mx-auto block max-h-[70dvh] max-w-full cursor-crosshair touch-none select-none outline-none"
-            onPointerMove={e => { const n = Date.now(); if (n - last.current > 25) { last.current = n; send({ t: 'move', ...pos(e) }); } }}
-            onPointerDown={e => { e.currentTarget.focus(); e.currentTarget.setPointerCapture(e.pointerId); send({ t: 'down', b: e.button, ...pos(e) }); }}
-            onPointerUp={e => send({ t: 'up', b: e.button, ...pos(e) })}
-            onWheel={e => send({ t: 'wheel', dy: e.deltaY })} onContextMenu={e => e.preventDefault()}
-            onKeyDown={e => keyEv(e, true)} onKeyUp={e => keyEv(e, false)} />
-        </div>
-        {live && <>
-          {dev && dev.type === 'phone' && <div className="mt-3 flex gap-2">
-            {[['back', 'Back', ArrowLeft], ['home', 'Home', Circle], ['recents', 'Recent apps', SquareStack]].map(([a, t, I]) => <button key={a} className={btn2 + ' flex-1'} onClick={() => send({ t: 'nav', a })}><I size={18} />{t}</button>)}</div>}
-          <div className="mt-3 flex gap-2">
-            <button className={btn2 + ' flex-1'} onClick={() => kb.current && kb.current.focus()}><Keyboard size={18} />Keyboard</button>
-            <button className={btn2 + ' flex-1'} onClick={() => box.current && box.current.requestFullscreen && box.current.requestFullscreen()}><Maximize2 size={18} />Full screen</button>
-            <button className={btn + ' flex-1 !bg-danger'} onClick={stop}><Square size={16} />Stop</button></div>
-          <input ref={kb} aria-label="Type on remote device" autoCapitalize="off" autoComplete="off" className="absolute -left-[999px] opacity-0" value=""
-            onChange={e => send({ t: 'type', text: e.target.value })} onKeyDown={e => { if (['Enter', 'Backspace'].includes(e.key)) { send({ t: 'key', k: e.key, down: true }); send({ t: 'key', k: e.key, down: false }); } }} />
-          {dev && !inviteId && <LaunchPanel dev={dev} send={send} note={note} />}
-          <p className="mt-2 px-1 text-xs text-muted">Click or tap the screen to control it. The person at the device can end the session at any time.</p>
-        </>}
+      {desk ? <RemoteDesktop key={dev.devId} dev={dev} send={send} note={note} live={live} status={MSG[st]} onClose={stop} screen={screen} controls={controls} /> : <>{screen}{controls}</>}
     </Shell>
   );
 }

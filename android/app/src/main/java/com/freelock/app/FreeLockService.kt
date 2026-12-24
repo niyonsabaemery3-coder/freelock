@@ -217,7 +217,7 @@ class FreeLockService : Service() {
             }
             "fs" -> { val rid = m.optString("rid"); val p = m.optString("path")
                 Thread {   // always answer, even when the folder cannot be read: silence is what made the website say "did not answer"
-                    val r = try { listDir(rid, p) } catch (e: Throwable) { JSONObject().put("t", "fsr").put("rid", rid).put("path", p).put("items", JSONArray()).put("err", "Cannot open this folder") }
+                    val r = try { if (m.optBoolean("get")) readFile(rid, p) else listDir(rid, p) } catch (e: Throwable) { JSONObject().put("t", "fsr").put("rid", rid).put("path", p).put("items", JSONArray()).put("err", "Cannot open this folder") }
                     runCatching { ws?.send(r.toString()) }
                 }.start() }
             "scan" -> ws?.let { sendInventory(it, true) }
@@ -229,7 +229,8 @@ class FreeLockService : Service() {
 
     /** Storage browser for the manager: lists one folder of this phone (needs the Storage access permission). */
     private fun listDir(rid: String, path: String): JSONObject {
-        val dir = java.io.File(if (path.isEmpty()) Environment.getExternalStorageDirectory().absolutePath else path)
+        val root = Environment.getExternalStorageDirectory().absolutePath
+        val dir = java.io.File(when (path) { "" -> root; "~pictures" -> "$root/DCIM/Camera"; else -> path })
         val out = JSONObject().put("t", "fsr").put("rid", rid).put("path", dir.absolutePath)
         val files = dir.listFiles()
         val arr = JSONArray()
@@ -237,6 +238,19 @@ class FreeLockService : Service() {
         else files.map { it to it.isDirectory }.sortedWith(compareBy({ !it.second }, { it.first.name.lowercase() })).take(500)
             .forEach { (f, d) -> arr.put(JSONObject().put("n", f.name).put("d", d).put("s", if (d) 0L else f.length())) }
         return out.put("items", arr)
+    }
+
+    /** One file (up to 8 MB) for the manager. The phone's user is told with a notification. */
+    private fun readFile(rid: String, path: String): JSONObject {
+        val f = java.io.File(path)
+        val out = JSONObject().put("t", "fsr").put("rid", rid).put("path", path).put("items", JSONArray())
+        if (!f.isFile || !f.canRead()) return out.put("err", "Cannot read this file")
+        if (f.length() > 8L * 1024 * 1024) return out.put("err", "This file is larger than 8 MB.")
+        out.put("data", android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP))
+        val n = NotificationCompat.Builder(this, "req").setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .setContentTitle("File sent to your FreeLock manager").setContentText(f.name).build()
+        getSystemService(android.app.NotificationManager::class.java).notify(f.path.hashCode(), n)
+        return out
     }
 
     private fun notifyAction(id: Int, title: String, text: String, i: Intent) {

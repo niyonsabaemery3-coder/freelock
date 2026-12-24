@@ -19,7 +19,7 @@ except Exception as e:  # headless Linux etc.: the screen can still be viewed, i
     mouse = keyboard = Button = Key = None
     print('Note: mouse/keyboard control unavailable (%s)' % e)
 
-AGENT_VERSION = 7          # raise this number whenever the agent changes: computers then offer "Update now"
+AGENT_VERSION = 10          # raise this number whenever the agent changes: computers then offer "Update now"
 CFG = os.path.expanduser('~/.freelock.json')
 HOSTS = r'C:\Windows\System32\drivers\etc\hosts' if os.name == 'nt' else '/etc/hosts'
 BEGIN, END = '# FreeLock begin', '# FreeLock end'
@@ -327,6 +327,29 @@ def apply_folders(folders):
     try: json.dump(st, open(FSTATE, 'w'))
     except OSError: pass
     GATE.set_locked(gate)
+
+
+def remove_self():
+    """Uninstalls FreeLock only: releases its locks, removes its autostart and shortcuts, then deletes its install folder."""
+    import shutil
+    apply_sites([]); apply_folders([])
+    home = os.path.expanduser('~')
+    if os.name == 'nt':
+        d = os.path.join(os.environ.get('LOCALAPPDATA', ''), 'FreeLock')
+        subprocess.run(['schtasks', '/delete', '/f', '/tn', 'FreeLock'], capture_output=True)
+        subprocess.run(['powershell', '-NoProfile', '-Command', "foreach($f in 'Desktop','Startup','Programs'){Remove-Item (Join-Path ([Environment]::GetFolderPath($f)) 'FreeLock.lnk') -ErrorAction SilentlyContinue}"], capture_output=True)
+    else:
+        d = os.path.join(home, '.freelock-app')
+        for f in ('.config/autostart/freelock.desktop', '.local/share/applications/freelock.desktop'):
+            try: os.remove(os.path.join(home, f))
+            except OSError: pass
+    for f in (CFG, FSTATE):
+        try: os.remove(f)
+        except OSError: pass
+    if os.path.basename(d).lower() in ('freelock', '.freelock-app') and os.path.isdir(d):
+        if os.name == 'nt':   # the running program cannot delete itself: a helper does it a few seconds later
+            subprocess.Popen('cmd /c ping -n 6 127.0.0.1 >nul & rmdir /s /q "%s"' % d, cwd=home, creationflags=0x08000000)
+        else: shutil.rmtree(d, ignore_errors=True)
 
 
 def apply_policy(p):
@@ -751,7 +774,16 @@ class Core:
     def do_fs(self, m):
         path, out = m.get('path') or '', {'t': 'fsr', 'rid': m.get('rid'), 'path': m.get('path') or '', 'items': []}
         try:
-            if not path:
+            if path == '~pictures': path = out['path'] = os.path.join(os.path.expanduser('~'), 'Pictures')
+            if m.get('get'):
+                if not os.path.isfile(path): out['err'] = 'This file no longer exists.'
+                else:
+                    with open(path, 'rb') as f: raw = f.read(8 * 1024 * 1024 + 1)
+                    if len(raw) > 8 * 1024 * 1024: out['err'] = 'This file is larger than 8 MB.'
+                    else:
+                        import base64
+                        out['data'] = base64.b64encode(raw).decode(); print('File sent to manager:', path)
+            elif not path:
                 if os.name == 'nt':
                     import ctypes
                     mask = ctypes.windll.kernel32.GetLogicalDrives()        # instant: does not wake up network / empty drives (that was making the answer too slow)
@@ -874,6 +906,14 @@ class Core:
                             elif t == 'launch' and st['n'] > 0:
                                 ok, msg = await asyncio.to_thread(launch_app, str(m.get('n', '')), str(m.get('p', '')))
                                 await ws.send(json.dumps({'t': 'launched', 'n': m.get('n', ''), 'ok': ok, 'msg': msg}))
+                            elif t == 'uninstall_self' and st['n'] > 0:
+                                await ws.send(json.dumps({'t': 'launched', 'n': 'FreeLock', 'ok': False, 'msg': 'FreeLock is being removed from this computer.'}))
+                                await asyncio.to_thread(remove_self); os._exit(0)
+                            elif t == 'uninstall' and st['n'] > 0:
+                                if os.name == 'nt':
+                                    os.startfile('ms-settings:appsfeatures'); msg = 'Settings opened: find the app and press Uninstall.'
+                                else: msg = 'Uninstall is not supported on this computer yet.'
+                                await ws.send(json.dumps({'t': 'launched', 'n': m.get('n', ''), 'ok': False, 'msg': msg}))
                             elif t == 'wake' and st['n'] > 0: wake_screen()
                             elif t == 'allow': TEMP[(m['kind'], str(m['n']).lower())] = time.time() + int(m['secs'])
                             elif t == 'fs': threading.Thread(target=self.do_fs, args=(m,), daemon=True).start()

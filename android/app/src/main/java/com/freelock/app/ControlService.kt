@@ -204,6 +204,15 @@ class ControlService : AccessibilityService() {
                 }
             }
             "type" -> { val t = m.optString("text"); if (t.isNotEmpty()) editText { it + t } }
+            "uninstall_self" -> main.post {
+                runCatching { startActivity(Intent(Intent.ACTION_DELETE, android.net.Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            }
+            "uninstall" -> main.post {
+                val p = m.optString("p")
+                if (p.isNotEmpty() && p != packageName) runCatching {
+                    startActivity(Intent(Intent.ACTION_DELETE, android.net.Uri.parse("package:$p")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
             "launch" -> launchApp(m.optString("p"), m.optString("n"))
             "wake" -> wake()
         }

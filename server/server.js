@@ -288,7 +288,7 @@ app.post('/api/devices/:id/fs', needUser, scope('remote'), limit(240), wrap(asyn
   const a = await ownedOnline(q, s); if (!a) return;
   const rid = rnd(8), dev = normId(q.params.id);
   fsPend.set(rid, { dev, res: s, t: setTimeout(() => { if (fsPend.delete(rid)) s.status(504).json({ error: 'The device is connected but did not answer. Open FreeLock on it (it may be closed, frozen or stopped by battery saver) and check its internet, then press Try again.' }); }, 12000) });
-  send(a, { t: 'fs', rid, path: String(q.body.path || '').slice(0, 500) });
+  send(a, { t: 'fs', rid, path: String(q.body.path || '').slice(0, 500), get: q.body.get === true });
 }));
 app.post('/api/devices/:id/rescan', needUser, scope('lock'), limit(30), wrap(async (q, s) => {
   const a = await ownedOnline(q, s); if (!a) return;
@@ -393,7 +393,7 @@ wss.on('connection', (ws, req) => {
           const uid = verify(m.token);
           const sc = uid ? await resolveScope(uid, m.as) : null;
           d = sc && sc.perms.remote ? await Device.findOne({ devId: normId(m.id), owner: sc.ownerId }) : null;
-          keyed = true;
+          keyed = true; ws.boss = !!(sc && sc.perms.settings);
         }
         else d = keyed ? await auth(m.id, m.key) : await find(m.id);      // viewer: key optional
         if (!d) { send(ws, { t: 'error', msg: keyed || m.role === 'agent' ? 'Invalid ID or secret key' : 'Unknown device ID' }); return ws.close(); }
@@ -429,13 +429,13 @@ wss.on('connection', (ws, req) => {
           persistApps(dev);
         }
         else if (m.t === 'inv_err') invMeta.set(dev, { err: String(m.msg || 'Unknown problem').slice(0, 300) });
-        else if (m.t === 'fsr') { const p = fsPend.get(m.rid); if (p && p.dev === dev) { clearTimeout(p.t); fsPend.delete(m.rid); p.res.json({ path: m.path || '', items: (m.items || []).slice(0, 500), err: m.err }); } }
+        else if (m.t === 'fsr') { const p = fsPend.get(m.rid); if (p && p.dev === dev) { clearTimeout(p.t); fsPend.delete(m.rid); p.res.json({ path: m.path || '', items: (m.items || []).slice(0, 500), err: m.err, data: typeof m.data === 'string' ? m.data : undefined }); } }
         else if (m.t === 'answer') { const v = pend.get(m.rid); if (!v || v.dev !== dev) return; pend.delete(m.rid); v.rid = null; v.ok = !!m.ok; send(v, { t: 'consent', ok: v.ok, why: v.ok ? undefined : 'denied' }); tellAgent(dev); }
         else if (m.t === 'prot') meta.set(dev, { ...(meta.get(dev) || {}), prot: { ver: Number(m.ver) || 0, kind: String(m.kind || '').slice(0, 10), ok: !!m.ok, issues: (Array.isArray(m.issues) ? m.issues : []).slice(0, 6).map(x => String(x).slice(0, 80)), at: Date.now() } });
         else if (m.t === 'cfg') meta.set(dev, { ...(meta.get(dev) || {}), approve: !!m.approve });
         else if (m.t === 'end') { granted(dev).forEach(v => deny(v, 'ended')); tellAgent(dev); }
         else granted(dev).forEach(v => send(v, data.toString()));
-      } else if (!bin && ws.ok) {
+      } else if (!bin && ws.ok && (m.t !== 'uninstall_self' || ws.boss)) {
         const a = agents.get(dev); if (a) send(a, data.toString());
       }
     } catch (e) { /* ignore malformed messages */ }

@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-import { Lock, Moon, Search } from 'lucide-react';
+import { Lock, Moon, Search, Trash2 } from 'lucide-react';
 import { AppIcon } from './AppList';
 import { Sentinel, btn2, card, inp } from './ui';
 import { api } from '../lib/store';
@@ -25,6 +25,9 @@ export default function LaunchPanel({ dev, send, note }) {
     if (a.on) api(`/devices/${dev.devId}/allow`, { kind: 'apps', n: a.n, minutes: 10 }).catch(() => {}).then(go); else go();
     setTimeout(() => setOpening(''), 2500);
   };
+  const remove = a => {
+    if (window.confirm(`Uninstall ${a.n} from ${dev.name}? You will confirm it on the device screen.`)) send({ t: 'uninstall', n: a.n, p: a.p });
+  };
   return (
     <section className="mt-4" aria-label={`Apps on ${dev.name}`}>
       <h3 className="mb-1 px-1 font-semibold">Open an app on {dev.name}</h3>
@@ -35,11 +38,14 @@ export default function LaunchPanel({ dev, send, note }) {
       {note && <p role="status" className="mb-2 rounded-xl bg-soft px-3 py-2 text-sm">{note}</p>}
       {items.length > 0 && <div className="grid grid-cols-4 gap-2 sm:grid-cols-5 md:grid-cols-6">
         {items.map(a => (
-          <button key={a.n + a.p} onClick={() => open(a)} aria-label={`Open ${a.n}`} className={card + ' relative flex flex-col items-center gap-1 p-2 text-center active:scale-95 ' + (opening === a.n ? 'ring-2 ring-brand' : '')}>
+          <div key={a.n + a.p} className="relative">
+          <button onClick={() => open(a)} aria-label={`Open ${a.n}`} className={card + ' flex h-full w-full flex-col items-center gap-1 p-2 text-center active:scale-95 ' + (opening === a.n ? 'ring-2 ring-brand' : '')}>
             <AppIcon app={a} size={44} />
             <span className="line-clamp-2 w-full break-words text-xs font-medium leading-tight">{a.n}</span>
             {a.on && <Lock size={12} className="absolute right-1.5 top-1.5 text-brand" />}
-          </button>))}
+          </button>
+          <button onClick={() => remove(a)} aria-label={`Uninstall ${a.n}`} title="Uninstall" className="absolute left-0 top-0 p-2 text-muted hover:text-danger"><Trash2 size={14} /></button>
+          </div>))}
       </div>}
       {!items.length && !busy && <p className="py-4 text-center text-sm text-muted">{err || 'No apps found'}</p>}
       {err && items.length > 0 && <p role="alert" className="mt-2 text-sm text-danger">{err}</p>}
