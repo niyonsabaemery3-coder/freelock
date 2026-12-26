@@ -1,56 +1,12 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, File, Folder, Grid3x3, Image as Img, Minus, MonitorPlay, Power, Trash2, X, Search, Settings, Square, LayoutGrid } from 'lucide-react';
+import { ArrowUp, File, Folder, Grid3x3, Image as Img, Minus, Lock, MonitorPlay, Power, Trash2, X, Search, Settings, Square, LayoutGrid } from 'lucide-react';
 import { AppIcon } from './AppList';
+import Explorer from './Explorer';
 import { api } from '../lib/store';
 
 /* The desktop is drawn here in the browser, so it appears the moment Connect is pressed. Only data and the live screen come from the device. */
 const WALL = 'radial-gradient(90% 120% at 50% 100%,#0a5cff,#5b9bff 45%,#cfe0ff)';
-const TYPES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', mp4: 'video/mp4', mp3: 'audio/mpeg' };
-
-function Files({ dev, gallery }) {
-  const [file, setFile] = useState(null), [path, setPath] = useState(''), [items, setItems] = useState([]), [msg, setMsg] = useState('Loading...');
-  const load = async p => {
-    setMsg('Loading...');
-    try { const r = await api(`/devices/${dev.devId}/fs`, { path: p }); setItems(r.items || []); setPath(r.path || p); setMsg(r.err || (r.items?.length ? '' : 'This folder is empty')); }
-    catch (e) { setItems([]); setMsg(e.message); }
-  };
-  useEffect(() => { load(gallery ? '~pictures' : ''); }, [dev.devId]);
-  useEffect(() => () => { if (file) URL.revokeObjectURL(file.url); }, [file]);
-  const view = async n => {
-    setMsg(`Getting ${n}...`);
-    try {
-      const r = await api(`/devices/${dev.devId}/fs`, { path: child(n), get: true });
-      if (typeof r.data !== 'string') { setMsg(r.err || 'Update FreeLock on the device to open files'); return; }
-      const type = TYPES[n.split('.').pop().toLowerCase()] || 'application/octet-stream';
-      setFile({ n, type, url: URL.createObjectURL(new Blob([Uint8Array.from(atob(r.data), c => c.charCodeAt(0))], { type })) }); setMsg('');
-    } catch (e) { setMsg(e.message); }
-  };
-  const shown = gallery ? items.filter(f => f.d || /\.(jpe?g|png|gif|webp|mp4)$/i.test(f.n)) : items;
-  if (file) return (
-    <div className="flex flex-col items-center gap-3">
-      <div className="flex w-full items-center gap-3 text-sm">
-        <button onClick={() => setFile(null)} className="rounded-lg border border-line px-3 py-2">Back</button>
-        <span className="min-w-0 flex-1 truncate">{file.n}</span>
-        <a href={file.url} download={file.n} className="rounded-lg bg-brand px-3 py-2 font-semibold text-white">Download</a>
-      </div>
-      {file.type.startsWith('image/') ? <img src={file.url} alt={file.n} className="max-h-[60dvh] max-w-full" /> : file.type.startsWith('video/') ? <video src={file.url} controls className="max-h-[60dvh] max-w-full" /> : file.type.startsWith('audio/') ? <audio src={file.url} controls /> : null}
-    </div>);
-  const sep = dev.type === 'phone' || path.startsWith('/') ? '/' : '\\';
-  const child = n => (path ? path.replace(/[\\/]+$/, '') + sep + n : n);
-  const up = () => { const p = path.replace(/[\\/]+$/, ''), i = p.lastIndexOf(sep); load(i <= 0 ? '' : p.slice(0, i) + (p[i - 1] === ':' ? sep : '')); };
-  return (<>
-    <div className="mb-2 flex items-center gap-2"><button onClick={up} disabled={!path} aria-label="Up one folder" className="rounded-lg p-2 disabled:opacity-40"><ArrowUp size={18} /></button><span className="truncate text-sm text-muted">{path || 'This device'}</span></div>
-    {msg && <p role="status" className="p-3 text-center text-sm text-muted">{msg}</p>}
-    {shown.map(f => (
-      <button key={f.n} onClick={() => (f.d ? load(child(f.n)) : view(f.n))} className="flex min-h-11 w-full items-center gap-3 rounded-lg px-2 text-left hover:bg-soft">
-        {f.d ? <Folder size={20} className="text-brand" /> : /\.(jpe?g|png|gif|webp|mp4)$/i.test(f.n) ? <Img size={20} /> : <File size={20} />}
-        <span className="min-w-0 flex-1 truncate text-sm">{f.n}</span>
-        {!f.d && <span className="text-xs text-muted">{f.s > 1048576 ? (f.s / 1048576).toFixed(1) + ' MB' : Math.ceil(f.s / 1024) + ' KB'}</span>}
-      </button>))}
-  </>);
-}
-
 export default function RemoteDesktop({ dev, send, note, live, status, onClose, screen, controls }) {
   const phone = dev.type === 'phone', key = 'fl-wall-' + dev.devId;
   const [apps, setApps] = useState(null), [q, setQ] = useState(''), [start, setStart] = useState(false), [menu, setMenu] = useState(null);
@@ -83,6 +39,13 @@ export default function RemoteDesktop({ dev, send, note, live, status, onClose, 
   useEffect(() => { try { setOwn(localStorage.getItem(key) || ''); } catch {} }, [key]);
   useEffect(() => { const f = () => setNow(new Date()); f(); const t = setInterval(f, 10000); return () => clearInterval(t); }, []);
 
+  const usedKey = 'fl-used-' + dev.devId;
+  let used = {}; try { used = JSON.parse(localStorage.getItem(usedKey) || '{}'); } catch {}
+  const toggleLock = async a => {
+    setMenu(null);
+    try { await api('/lock', { kind: 'apps', n: a.n, set: { [dev.devId]: !a.on } }); setApps(p => p.map(x => (x.n === a.n ? { ...x, on: !a.on } : x))); }
+    catch (e) { window.alert(e.message); }
+  };
   const front = id => setOrder(o => [...o.filter(x => x !== id), id]);
   const show = id => {
     // controlling a computer from a phone: go full screen and turn sideways (supported on Android browsers)
@@ -93,6 +56,7 @@ export default function RemoteDesktop({ dev, send, note, live, status, onClose, 
   const top = order[order.length - 1];
   const launch = a => {
     setStart(false); setMenu(null); show('screen');
+    try { localStorage.setItem(usedKey, JSON.stringify({ ...used, [a.n]: (used[a.n] || 0) + 1 })); } catch {}
     const go = () => send({ t: 'launch', n: a.n, p: a.p });
     if (a.on) api(`/devices/${dev.devId}/allow`, { kind: 'apps', n: a.n, minutes: 10 }).catch(() => {}).then(go); else go();
   };
@@ -108,8 +72,8 @@ export default function RemoteDesktop({ dev, send, note, live, status, onClose, 
 
   const icon = (a, light) => (
     <button key={a.n + a.p} title={a.n} onClick={() => launch(a)} onContextMenu={e => { e.preventDefault(); setMenu({ a, x: e.clientX, y: e.clientY }); }}
-      className={'flex h-24 w-20 flex-col items-center gap-1 rounded-md p-1 text-xs hover:bg-white/20 ' + (light ? 'text-white [text-shadow:0_1px_3px_#000]' : '')}>
-      <AppIcon app={a} size={44} /><span className="line-clamp-2 w-full break-words text-center leading-tight">{a.n}</span>
+      className={'relative flex h-24 w-20 flex-col items-center gap-1 rounded-md p-1 text-xs hover:bg-white/20 ' + (light ? 'text-white [text-shadow:0_1px_3px_#000]' : '')}>
+      <AppIcon app={a} size={44} />{a.on && <span aria-label="Locked" className="absolute left-2 top-0 rounded-full bg-blue-600 p-0.5 text-white"><Lock size={11} /></span>}<span className="line-clamp-2 w-full break-words text-center leading-tight">{a.n}</span>
     </button>);
   const tool = (label, I, fn, extra = '') => <button aria-label={label} title={label} onClick={fn} className={'grid h-11 w-11 shrink-0 place-items-center rounded-md hover:bg-soft ' + extra}><I size={22} /></button>;
   const win = (id, title, children) => {
@@ -132,7 +96,7 @@ export default function RemoteDesktop({ dev, send, note, live, status, onClose, 
   const found = (apps || []).filter(a => a.n.toLowerCase().includes(q.trim().toLowerCase()));
   const wall = own || real;
   const onDesk = (apps || []).filter(a => desk.includes(a.n.toLowerCase()));
-  const home = onDesk.length ? onDesk : (apps || []).slice(0, 12);   // the rest are in Start
+  const home = onDesk.length ? onDesk : [...(apps || [])].sort((x, y) => (used[y.n] || 0) - (used[x.n] || 0)).slice(0, 12);   // the rest are in Start
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-cover bg-center" style={{ backgroundImage: wall ? `url(${wall})` : WALL }} onClick={() => menu && setMenu(null)}>
@@ -142,13 +106,14 @@ export default function RemoteDesktop({ dev, send, note, live, status, onClose, 
           {[['This PC', Folder, 'files'], ['Gallery', Img, 'gallery']].map(([t, I, id]) => <button key={id} onClick={() => show(id)} className="flex h-24 w-20 flex-col items-center gap-1 p-1 text-xs text-white [text-shadow:0_1px_3px_#000]"><I size={42} />{phone && id === 'files' ? 'Files' : t}</button>)}
           {apps === null ? <p className="p-4 text-sm text-white">Loading apps...</p> : home.map(a => icon(a, true))}
         </div>
-        {open.includes('files') && win('files', 'File Explorer', <Files dev={dev} />)}
-        {open.includes('gallery') && win('gallery', 'Gallery', <Files dev={dev} gallery />)}
+        {open.includes('files') && win('files', 'File Explorer', <Explorer dev={dev} />)}
+        {open.includes('gallery') && win('gallery', 'Gallery', <Explorer dev={dev} gallery />)}
         {open.includes('settings') && win('settings', 'Settings', <div className="space-y-4 p-2 text-sm">
           <div><b>Background</b><p className="text-muted">Changes here affect this remote view only, not the device.</p>
             <input type="file" accept="image/*" aria-label="Choose a background" onChange={wallpaper} className="mt-2 block" />
             <button onClick={reset} className="mt-2 rounded-md border border-line px-3 py-2">{real ? "Use the device's wallpaper" : 'Use the default'}</button></div>
           <div><b>Device</b><p className="text-muted">{dev.name}: {live ? 'connected' : status || 'connecting'}. {apps ? apps.length : 0} apps.</p></div>
+          <a href="/lock/" className="block w-fit rounded-md border border-line px-3 py-2">Manage all locks</a>
           <button onClick={removeSelf} disabled={!live} className="rounded-md bg-red-600 px-3 py-2 text-white disabled:opacity-40">Uninstall FreeLock</button>
         </div>)}
         {win('screen', 'Device screen', <>{!live && <p className="p-6 text-center text-muted">{status || 'Starting the screen...'}</p>}{screen}{controls}</>)}
@@ -160,6 +125,7 @@ export default function RemoteDesktop({ dev, send, note, live, status, onClose, 
         {menu && <div role="menu" className="fixed z-50 w-44 rounded-lg border border-line bg-surf p-1 text-sm text-ink shadow-xl" style={{ left: Math.min(menu.x, window.innerWidth - 184), top: Math.min(menu.y, window.innerHeight - 100) }}>
           <button role="menuitem" className="block w-full rounded p-2 text-left hover:bg-soft" onClick={() => launch(menu.a)}>Open</button>
           <button role="menuitem" className="block w-full rounded p-2 text-left hover:bg-soft" onClick={() => removeApp(menu.a)}>Uninstall</button>
+          <button role="menuitem" className="block w-full rounded p-2 text-left hover:bg-soft" onClick={() => toggleLock(menu.a)}>{menu.a.on ? 'Unlock' : 'Lock'}</button>
         </div>}
       </main>
       <nav aria-label="Taskbar" className="flex items-center gap-1 overflow-x-auto border-t border-line bg-surf px-2 py-0.5 text-ink">
