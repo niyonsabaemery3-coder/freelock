@@ -253,6 +253,16 @@ const appsOf = async devId => {
   if (!c) { const d = await Device.findOne({ devId }).select('inventory.apps').lean(); c = keyed((d && d.inventory && d.inventory.apps) || []); invCache.set(devId, c); }
   return c;
 };
+/* Admins (ADMIN_EMAILS) may SEE which devices exist. Connecting still needs each device's own secret key. */
+app.get('/api/admin/devices', needUser, limit(120), wrap(async (q, s) => {
+  const uid = verify((q.headers.authorization || '').replace(/^Bearer /, '')), me = await User.findById(uid).select('email').lean();
+  const allowed = String(process.env.ADMIN_EMAILS || '').toLowerCase().split(',').map(x => x.trim()).filter(Boolean);
+  if (!me || !allowed.includes(String(me.email).toLowerCase())) return s.status(403).json({ error: 'Only an administrator can see this list' });
+  const list = await Device.find({}).select('devId name type').limit(500).lean();
+  s.json({ items: list.map(d => ({ devId: d.devId, name: d.name || 'Device', type: d.type, online: agents.has(d.devId) })) });
+}));
+const badKeys = new Map();   // wrong secret keys per address, cleared every 15 minutes
+setInterval(() => badKeys.clear(), 9e5).unref();
 app.get('/api/devices/:id/apps', needUser, scope(), limit(400), wrap(async (q, s) => {
   const d = await Device.findOne({ devId: normId(q.params.id), owner: q.scope.ownerId }).select('devId policy').lean();
   if (!d) return s.status(404).json({ error: 'Device not found' });
@@ -395,7 +405,8 @@ wss.on('connection', (ws, req) => {
           d = sc && sc.perms.remote ? await Device.findOne({ devId: normId(m.id), owner: sc.ownerId }) : null;
           keyed = true; ws.boss = !!(sc && sc.perms.settings);
         }
-        else d = keyed ? await auth(m.id, m.key) : await find(m.id);      // viewer: key optional
+        else if (keyed && (badKeys.get(ws.ip) || 0) >= 10) d = null;
+        else { d = keyed ? await auth(m.id, m.key) : await find(m.id); if (keyed && !d) badKeys.set(ws.ip, (badKeys.get(ws.ip) || 0) + 1); }      // viewer: key optional
         if (!d) { send(ws, { t: 'error', msg: keyed || m.role === 'agent' ? 'Invalid ID or secret key' : 'Unknown device ID' }); return ws.close(); }
         clearTimeout(timer); dev = d.devId; role = m.role; ws.keyed = keyed; ws.dev = dev;
         if (role === 'agent') {

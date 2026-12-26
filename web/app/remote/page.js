@@ -53,6 +53,7 @@ export default function Remote() {
     sock.onopen = () => {
       const auth = { t: 'auth', role: 'view', id: dId };
       if (!requestOnly) { auth.token = getToken(); auth.as = getAs() || undefined; }
+      try { const k = sessionStorage.getItem('fl-key-' + dId); if (requestOnly && k) auth.key = k; } catch {}
       sock.send(JSON.stringify(auth));
     };
     /* Only the NEWEST picture is drawn: if frames arrive faster than they can be shown, the old ones are skipped (still acknowledged), so the screen is never behind. */

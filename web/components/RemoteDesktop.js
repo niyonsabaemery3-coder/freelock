@@ -55,6 +55,7 @@ export default function RemoteDesktop({ dev, send, note, live, status, onClose, 
   const phone = dev.type === 'phone', key = 'fl-wall-' + dev.devId;
   const [apps, setApps] = useState(null), [q, setQ] = useState(''), [start, setStart] = useState(false), [menu, setMenu] = useState(null);
   const [open, setOpen] = useState([]), [order, setOrder] = useState([]), [big, setBig] = useState({}), [pos, setPos] = useState({});
+  const [desk, setDesk] = useState([]);
   const [own, setOwn] = useState(''), [real, setReal] = useState(''), [now, setNow] = useState(null), drag = useRef(null);
 
   useEffect(() => {   // every app of the device, refreshed so that changes there show up here
@@ -71,13 +72,22 @@ export default function RemoteDesktop({ dev, send, note, live, status, onClose, 
   useEffect(() => {   // the computer's own wallpaper
     if (!live || phone) return;
     const load = () => api(`/devices/${dev.devId}/fs`, { path: '~wallpaper', get: true }).then(r => r.data && setReal('data:image/jpeg;base64,' + r.data)).catch(() => {});
-    load(); const t = setInterval(load, 60000); return () => clearInterval(t);
+    load(); const t = setInterval(load, 15000); return () => clearInterval(t);
+  }, [live, phone, dev.devId]);
+  useEffect(() => {   // what is on the computer's own desktop
+    if (!live || phone) return;
+    const get = p => api(`/devices/${dev.devId}/fs`, { path: p }).then(r => r.items || []).catch(() => []);
+    const load = () => Promise.all([get('~desktop'), get('~publicdesktop')]).then(([a, b]) => setDesk([...a, ...b].map(f => f.n.replace(/\.(lnk|url)$/i, '').toLowerCase())));
+    load(); const t = setInterval(load, 15000); return () => clearInterval(t);
   }, [live, phone, dev.devId]);
   useEffect(() => { try { setOwn(localStorage.getItem(key) || ''); } catch {} }, [key]);
   useEffect(() => { const f = () => setNow(new Date()); f(); const t = setInterval(f, 10000); return () => clearInterval(t); }, []);
 
   const front = id => setOrder(o => [...o.filter(x => x !== id), id]);
-  const show = id => { setOpen(o => (o.includes(id) ? o : [...o, id])); front(id); setStart(false); };
+  const show = id => {
+    // controlling a computer from a phone: go full screen and turn sideways (supported on Android browsers)
+    if (id === 'screen' && !phone && window.matchMedia('(pointer: coarse) and (max-width: 767px)').matches) document.documentElement.requestFullscreen?.().then(() => window.screen.orientation?.lock('landscape')).catch(() => {});
+    setOpen(o => (o.includes(id) ? o : [...o, id])); front(id); setStart(false); };
   const hide = id => setOrder(o => o.filter(x => x !== id));
   const close = id => { setOpen(o => o.filter(x => x !== id)); hide(id); };
   const top = order[order.length - 1];
@@ -121,6 +131,8 @@ export default function RemoteDesktop({ dev, send, note, live, status, onClose, 
   };
   const found = (apps || []).filter(a => a.n.toLowerCase().includes(q.trim().toLowerCase()));
   const wall = own || real;
+  const onDesk = (apps || []).filter(a => desk.includes(a.n.toLowerCase()));
+  const home = onDesk.length ? onDesk : (apps || []).slice(0, 12);   // the rest are in Start
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-cover bg-center" style={{ backgroundImage: wall ? `url(${wall})` : WALL }} onClick={() => menu && setMenu(null)}>
@@ -128,7 +140,7 @@ export default function RemoteDesktop({ dev, send, note, live, status, onClose, 
       <main className="relative min-h-0 flex-1">
         <div className={'flex h-full content-start p-2 ' + (phone ? 'flex-wrap justify-around overflow-y-auto pt-10' : 'flex-col flex-wrap gap-1 overflow-x-auto')}>
           {[['This PC', Folder, 'files'], ['Gallery', Img, 'gallery']].map(([t, I, id]) => <button key={id} onClick={() => show(id)} className="flex h-24 w-20 flex-col items-center gap-1 p-1 text-xs text-white [text-shadow:0_1px_3px_#000]"><I size={42} />{phone && id === 'files' ? 'Files' : t}</button>)}
-          {apps === null ? <p className="p-4 text-sm text-white">Loading apps...</p> : apps.map(a => icon(a, true))}
+          {apps === null ? <p className="p-4 text-sm text-white">Loading apps...</p> : home.map(a => icon(a, true))}
         </div>
         {open.includes('files') && win('files', 'File Explorer', <Files dev={dev} />)}
         {open.includes('gallery') && win('gallery', 'Gallery', <Files dev={dev} gallery />)}

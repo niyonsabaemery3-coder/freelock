@@ -2,10 +2,11 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { FolderOpen, Lock, MonitorPlay, MonitorSmartphone, Settings, ShieldCheck } from 'lucide-react';
+import { Users as UsersIcon } from 'lucide-react';
 import AccountSwitcher from './AccountSwitcher';
 import { useWorkspace } from '../lib/store';
 
-const NAV = [['/', 'Devices', MonitorSmartphone], ['/lock/', 'Lock', Lock], ['/explore/', 'Explore', FolderOpen], ['/remote/', 'Remote', MonitorPlay], ['/settings/', 'Settings', Settings]];
+const NAV = [['/users/', 'Users', UsersIcon], ['/', 'Devices', MonitorSmartphone], ['/lock/', 'Lock', Lock], ['/explore/', 'Explore', FolderOpen], ['/remote/', 'Remote', MonitorPlay], ['/settings/', 'Settings', Settings]];
 
 export default function Shell({ title, right, err, children, publicAccess = false }) {
   const p = usePathname() || '/', on = h => (h === '/' ? p === '/' : p.startsWith(h));
