@@ -1,16 +1,11 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, File, Folder, Grid3x3, Image as Img, Minus, MonitorPlay, Power, Trash2, X } from 'lucide-react';
-import LaunchPanel from './LaunchPanel';
+import { ArrowUp, File, Folder, Grid3x3, Image as Img, Minus, MonitorPlay, Power, Trash2, X, Search, Settings, Square, LayoutGrid } from 'lucide-react';
+import { AppIcon } from './AppList';
 import { api } from '../lib/store';
 
 /* The desktop is drawn here in the browser, so it appears the moment Connect is pressed. Only data and the live screen come from the device. */
-const WALL = {
-  phone: 'linear-gradient(160deg,#1b2a4a,#3d5a80 55%,#98c1d9)',
-  desktop: 'radial-gradient(120% 90% at 50% 110%,#4aa8ff,#1259c3 40%,#06153a 80%)'
-};
-const APPS = [['apps', 'Apps', Grid3x3], ['files', 'Files', Folder], ['gallery', 'Gallery', Img], ['screen', 'Screen', MonitorPlay]];
-
+const WALL = 'radial-gradient(90% 120% at 50% 100%,#0a5cff,#5b9bff 45%,#cfe0ff)';
 const TYPES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', mp4: 'video/mp4', mp3: 'audio/mpeg' };
 
 function Files({ dev, gallery }) {
@@ -58,51 +53,112 @@ function Files({ dev, gallery }) {
 
 export default function RemoteDesktop({ dev, send, note, live, status, onClose, screen, controls }) {
   const phone = dev.type === 'phone', key = 'fl-wall-' + dev.devId;
-  const [open, setOpen] = useState([]), [top, setTop] = useState(''), [wall, setWall] = useState(''), [time, setTime] = useState(''), [at, setAt] = useState({ x: 0, y: 0 }), drag = useRef(null);
-  useEffect(() => { try { setWall(localStorage.getItem(key) || ''); } catch {} }, [key]);
-  useEffect(() => { const f = () => setTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })); f(); const t = setInterval(f, 15000); return () => clearInterval(t); }, []);
-  const show = id => { setOpen(o => (o.includes(id) ? o : [...o, id])); setTop(id); setAt({ x: 0, y: 0 }); };
-  const close = id => { setOpen(o => o.filter(x => x !== id)); setTop(''); };
-  const launch = m => { send(m); if (m.t === 'launch' || m.t === 'uninstall') show('screen'); };
-  const pick = async e => {
+  const [apps, setApps] = useState(null), [q, setQ] = useState(''), [start, setStart] = useState(false), [menu, setMenu] = useState(null);
+  const [open, setOpen] = useState([]), [order, setOrder] = useState([]), [big, setBig] = useState({}), [pos, setPos] = useState({});
+  const [own, setOwn] = useState(''), [real, setReal] = useState(''), [now, setNow] = useState(null), drag = useRef(null);
+
+  useEffect(() => {   // every app of the device, refreshed so that changes there show up here
+    let gone = false;
+    const load = async () => {
+      try {
+        let all = [], next = 0;
+        while (next !== null && !gone && all.length < 600) { const r = await api(`/devices/${dev.devId}/apps?offset=${next}&limit=48&q=`); all = all.concat(r.items); next = r.next; if (!gone) setApps(p => (p && p.length > all.length ? p : all)); }
+        if (!gone) setApps(all);
+      } catch { if (!gone) setApps(p => p || []); }
+    };
+    load(); const t = setInterval(load, 30000); return () => { gone = true; clearInterval(t); };
+  }, [dev.devId]);
+  useEffect(() => {   // the computer's own wallpaper
+    if (!live || phone) return;
+    const load = () => api(`/devices/${dev.devId}/fs`, { path: '~wallpaper', get: true }).then(r => r.data && setReal('data:image/jpeg;base64,' + r.data)).catch(() => {});
+    load(); const t = setInterval(load, 60000); return () => clearInterval(t);
+  }, [live, phone, dev.devId]);
+  useEffect(() => { try { setOwn(localStorage.getItem(key) || ''); } catch {} }, [key]);
+  useEffect(() => { const f = () => setNow(new Date()); f(); const t = setInterval(f, 10000); return () => clearInterval(t); }, []);
+
+  const front = id => setOrder(o => [...o.filter(x => x !== id), id]);
+  const show = id => { setOpen(o => (o.includes(id) ? o : [...o, id])); front(id); setStart(false); };
+  const hide = id => setOrder(o => o.filter(x => x !== id));
+  const close = id => { setOpen(o => o.filter(x => x !== id)); hide(id); };
+  const top = order[order.length - 1];
+  const launch = a => {
+    setStart(false); setMenu(null); show('screen');
+    const go = () => send({ t: 'launch', n: a.n, p: a.p });
+    if (a.on) api(`/devices/${dev.devId}/allow`, { kind: 'apps', n: a.n, minutes: 10 }).catch(() => {}).then(go); else go();
+  };
+  const removeApp = a => { setMenu(null); if (window.confirm(`Uninstall ${a.n} from ${dev.name}?`)) { send({ t: 'uninstall', n: a.n, p: a.p }); show('screen'); } };
+  const removeSelf = () => { if (window.confirm(`Uninstall FreeLock from ${dev.name}? Its locks stop and remote control ends.`)) { send({ t: 'uninstall_self' }); if (phone) show('screen'); } };
+  const wallpaper = async e => {
     const file = e.target.files[0]; if (!file) return;
     const b = await createImageBitmap(file), k = Math.min(1, 1600 / Math.max(b.width, b.height)), c = document.createElement('canvas');
     c.width = b.width * k; c.height = b.height * k; c.getContext('2d').drawImage(b, 0, 0, c.width, c.height);
-    const url = c.toDataURL('image/jpeg', 0.8); setWall(url); try { localStorage.setItem(key, url); } catch {}
+    const url = c.toDataURL('image/jpeg', 0.8); setOwn(url); try { localStorage.setItem(key, url); } catch {}
   };
-  const win = id => (top === id ? `absolute inset-0 flex flex-col overflow-hidden bg-surf text-ink md:inset-x-[12%] md:inset-y-6 md:rounded-xl md:border md:border-line md:shadow-2xl` : 'hidden');
-  const bar = (id, title) => (
-    <div className="flex h-10 shrink-0 touch-none items-center gap-1 border-b border-line px-3 md:cursor-move"
-      onPointerDown={e => { if (e.target.closest('button') || window.innerWidth < 768) return; drag.current = { x: e.clientX - at.x, y: e.clientY - at.y }; e.currentTarget.setPointerCapture(e.pointerId); }}
-      onPointerMove={e => drag.current && setAt({ x: e.clientX - drag.current.x, y: e.clientY - drag.current.y })} onPointerUp={() => { drag.current = null; }}>
-      <b className="flex-1 truncate text-sm">{title}</b>
-      <button aria-label={`Minimize ${title}`} className="p-2" onClick={() => setTop('')}><Minus size={16} /></button>
-      <button aria-label={`Close ${title}`} className="p-2" onClick={() => close(id)}><X size={16} /></button>
-    </div>);
-  const move = { transform: at.x || at.y ? `translate(${at.x}px,${at.y}px)` : undefined };
-  return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-cover bg-center" style={{ backgroundImage: wall ? `url(${wall})` : WALL[phone ? 'phone' : 'desktop'] }}>
-      <header className="flex items-center gap-2 bg-black/40 px-3 py-1 text-sm text-white">
-        <span className={'h-2 w-2 rounded-full ' + (live ? 'bg-green-400' : 'bg-amber-400')} />
-        <span role="status" className="min-w-0 flex-1 truncate">{dev.name}{status || note ? ': ' + (status || note) : ''}</span>
-        <label className="cursor-pointer p-2" title="Change wallpaper"><Img size={16} /><input type="file" accept="image/*" className="sr-only" aria-label="Change wallpaper" onChange={pick} /></label>
-        <span>{time}</span>
-        <button disabled={!live} title="Uninstall FreeLock from this device" aria-label="Uninstall FreeLock from this device" className="p-2 disabled:opacity-40"
-          onClick={() => { if (window.confirm(`Uninstall FreeLock from ${dev.name}? Its locks stop and you can no longer control it remotely.`)) { send({ t: 'uninstall_self' }); if (phone) show('screen'); } }}><Trash2 size={16} /></button>
-        <button onClick={onClose} aria-label="Disconnect" className="p-2"><Power size={16} /></button>
-      </header>
-      <main className="relative min-h-0 flex-1">
-        <div className={'flex p-3 ' + (phone ? 'flex-row flex-wrap content-end justify-center gap-4 h-full' : 'flex-col items-start gap-2')}>
-          {APPS.map(([id, t, I]) => <button key={id} onClick={() => show(id)} className="flex w-20 flex-col items-center gap-1 rounded-lg p-2 text-xs text-white hover:bg-white/15"><span className="grid h-12 w-12 place-items-center rounded-2xl bg-white/90 text-blue-700"><I size={26} /></span>{t}</button>)}
+  const reset = () => { setOwn(''); try { localStorage.removeItem(key); } catch {} };
+
+  const icon = (a, light) => (
+    <button key={a.n + a.p} title={a.n} onClick={() => launch(a)} onContextMenu={e => { e.preventDefault(); setMenu({ a, x: e.clientX, y: e.clientY }); }}
+      className={'flex h-24 w-20 flex-col items-center gap-1 rounded-md p-1 text-xs hover:bg-white/20 ' + (light ? 'text-white [text-shadow:0_1px_3px_#000]' : '')}>
+      <AppIcon app={a} size={44} /><span className="line-clamp-2 w-full break-words text-center leading-tight">{a.n}</span>
+    </button>);
+  const tool = (label, I, fn, extra = '') => <button aria-label={label} title={label} onClick={fn} className={'grid h-11 w-11 shrink-0 place-items-center rounded-md hover:bg-soft ' + extra}><I size={22} /></button>;
+  const win = (id, title, children) => {
+    const z = order.indexOf(id), full = phone || big[id], p = pos[id] || { x: 0, y: 0 };
+    return (
+      <section key={id} aria-label={title} onPointerDown={() => top !== id && front(id)} style={{ zIndex: 10 + z, transform: full ? undefined : `translate(${p.x}px,${p.y}px)` }}
+        className={z < 0 ? 'hidden' : 'absolute flex flex-col overflow-hidden border border-line bg-surf text-ink shadow-2xl ' + (full ? 'inset-0' : 'inset-0 md:inset-auto md:left-[14%] md:top-6 md:h-[75%] md:w-[68%] md:resize md:rounded-lg')}>
+        <div className="flex h-9 shrink-0 touch-none select-none items-center pl-3"
+          onDoubleClick={() => setBig(b => ({ ...b, [id]: !b[id] }))}
+          onPointerDown={e => { if (full || e.target.closest('button') || window.innerWidth < 768) return; drag.current = { x: e.clientX - p.x, y: e.clientY - p.y }; e.currentTarget.setPointerCapture(e.pointerId); }}
+          onPointerMove={e => { const d = drag.current; if (d) setPos(o => ({ ...o, [id]: { x: e.clientX - d.x, y: Math.max(-24, e.clientY - d.y) } })); }} onPointerUp={() => { drag.current = null; }}>
+          <b className="flex-1 truncate text-sm font-medium">{title}</b>
+          <button aria-label={`Minimize ${title}`} className="h-9 w-11" onClick={() => hide(id)}><Minus size={16} className="mx-auto" /></button>
+          {!phone && <button aria-label={`Maximize ${title}`} className="h-9 w-11" onClick={() => setBig(b => ({ ...b, [id]: !b[id] }))}><Square size={13} className="mx-auto" /></button>}
+          <button aria-label={`Close ${title}`} className="h-9 w-11 hover:bg-red-600 hover:text-white" onClick={() => close(id)}><X size={16} className="mx-auto" /></button>
         </div>
-        {open.includes('apps') && <section className={win('apps')} style={move}>{bar('apps', 'Apps')}<div className="min-h-0 flex-1 overflow-auto p-3"><LaunchPanel dev={dev} send={launch} note={note} /></div></section>}
-        {open.includes('files') && <section className={win('files')} style={move}>{bar('files', 'Files')}<div className="min-h-0 flex-1 overflow-auto p-2"><Files dev={dev} /></div></section>}
-        {open.includes('gallery') && <section className={win('gallery')} style={move}>{bar('gallery', 'Gallery')}<div className="min-h-0 flex-1 overflow-auto p-2"><Files dev={dev} gallery /></div></section>}
-        {/* always mounted: incoming frames are drawn even while this window is closed */}
-        <section className={win('screen')} style={move}>{bar('screen', 'Screen')}<div className="min-h-0 flex-1 overflow-auto p-2">{!live && <p className="p-6 text-center text-sm text-muted">{status || 'Starting the screen...'}</p>}{screen}{controls}</div></section>
+        <div className="min-h-0 flex-1 overflow-auto p-2">{children}</div>
+      </section>);
+  };
+  const found = (apps || []).filter(a => a.n.toLowerCase().includes(q.trim().toLowerCase()));
+  const wall = own || real;
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col bg-cover bg-center" style={{ backgroundImage: wall ? `url(${wall})` : WALL }} onClick={() => menu && setMenu(null)}>
+      {(status || note) && <p role="status" className="absolute left-1/2 top-2 z-50 -translate-x-1/2 rounded-full bg-black/70 px-4 py-1 text-sm text-white">{status || note}</p>}
+      <main className="relative min-h-0 flex-1">
+        <div className={'flex h-full content-start p-2 ' + (phone ? 'flex-wrap justify-around overflow-y-auto pt-10' : 'flex-col flex-wrap gap-1 overflow-x-auto')}>
+          {[['This PC', Folder, 'files'], ['Gallery', Img, 'gallery']].map(([t, I, id]) => <button key={id} onClick={() => show(id)} className="flex h-24 w-20 flex-col items-center gap-1 p-1 text-xs text-white [text-shadow:0_1px_3px_#000]"><I size={42} />{phone && id === 'files' ? 'Files' : t}</button>)}
+          {apps === null ? <p className="p-4 text-sm text-white">Loading apps...</p> : apps.map(a => icon(a, true))}
+        </div>
+        {open.includes('files') && win('files', 'File Explorer', <Files dev={dev} />)}
+        {open.includes('gallery') && win('gallery', 'Gallery', <Files dev={dev} gallery />)}
+        {open.includes('settings') && win('settings', 'Settings', <div className="space-y-4 p-2 text-sm">
+          <div><b>Background</b><p className="text-muted">Changes here affect this remote view only, not the device.</p>
+            <input type="file" accept="image/*" aria-label="Choose a background" onChange={wallpaper} className="mt-2 block" />
+            <button onClick={reset} className="mt-2 rounded-md border border-line px-3 py-2">{real ? "Use the device's wallpaper" : 'Use the default'}</button></div>
+          <div><b>Device</b><p className="text-muted">{dev.name}: {live ? 'connected' : status || 'connecting'}. {apps ? apps.length : 0} apps.</p></div>
+          <button onClick={removeSelf} disabled={!live} className="rounded-md bg-red-600 px-3 py-2 text-white disabled:opacity-40">Uninstall FreeLock</button>
+        </div>)}
+        {win('screen', 'Device screen', <>{!live && <p className="p-6 text-center text-muted">{status || 'Starting the screen...'}</p>}{screen}{controls}</>)}
+        {start && <div role="dialog" aria-label="Start" className="absolute inset-x-2 bottom-2 top-4 z-40 mx-auto flex max-w-xl flex-col rounded-xl border border-line bg-surf p-4 text-ink shadow-2xl md:top-auto md:h-[75%]">
+          <input autoFocus type="search" value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => e.key === 'Enter' && found[0] && launch(found[0])} placeholder="Search apps" aria-label="Search apps" className="mb-3 w-full rounded-full border border-line bg-soft px-4 py-2" />
+          <div className="flex min-h-0 flex-1 flex-wrap content-start justify-center gap-2 overflow-auto">{found.map(a => icon(a))}{!found.length && <p className="text-sm text-muted">No apps found</p>}</div>
+          <div className="mt-2 flex justify-between border-t border-line pt-2">{tool('Settings', Settings, () => show('settings'))}{tool('Disconnect', Power, onClose)}</div>
+        </div>}
+        {menu && <div role="menu" className="fixed z-50 w-44 rounded-lg border border-line bg-surf p-1 text-sm text-ink shadow-xl" style={{ left: Math.min(menu.x, window.innerWidth - 184), top: Math.min(menu.y, window.innerHeight - 100) }}>
+          <button role="menuitem" className="block w-full rounded p-2 text-left hover:bg-soft" onClick={() => launch(menu.a)}>Open</button>
+          <button role="menuitem" className="block w-full rounded p-2 text-left hover:bg-soft" onClick={() => removeApp(menu.a)}>Uninstall</button>
+        </div>}
       </main>
-      <nav aria-label="Taskbar" className={'flex justify-center gap-2 bg-black/55 p-1 text-white backdrop-blur ' + (phone ? 'mx-auto mb-2 rounded-2xl px-3' : '')}>
-        {APPS.map(([id, t, I]) => <button key={id} aria-label={t} title={t} onClick={() => (top === id ? setTop('') : show(id))} className={'grid h-11 w-11 place-items-center rounded-lg border-b-2 ' + (top === id ? 'border-sky-400 bg-white/20' : open.includes(id) ? 'border-white/50' : 'border-transparent')}><I size={22} /></button>)}
+      <nav aria-label="Taskbar" className="flex items-center gap-1 overflow-x-auto border-t border-line bg-surf px-2 py-0.5 text-ink">
+        <div className="flex flex-1 items-center justify-center gap-1">
+          {tool('Start', LayoutGrid, () => setStart(v => !v), 'text-blue-600')}
+          {!phone && <button onClick={() => setStart(true)} className="hidden h-9 w-44 items-center gap-2 rounded-full border border-line bg-soft px-3 text-sm text-muted md:flex"><Search size={16} />Search</button>}
+          {[['files', 'File Explorer', Folder], ['screen', 'Device screen', MonitorPlay], ['settings', 'Settings', Settings]].map(([id, t, I]) => <span key={id}>{tool(t, I, () => (top === id ? hide(id) : show(id)), 'border-b-2 ' + (top === id ? 'border-blue-600 bg-soft' : open.includes(id) ? 'border-line' : 'border-transparent'))}</span>)}
+        </div>
+        <span className={'h-2 w-2 shrink-0 rounded-full ' + (live ? 'bg-green-500' : 'bg-amber-500')} title={live ? 'Connected' : 'Not connected'} />
+        {tool('Disconnect', Power, onClose)}
+        <span className="shrink-0 text-right text-xs">{now && <>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}<br />{now.toLocaleDateString()}</>}</span>
       </nav>
     </div>
   );

@@ -435,7 +435,7 @@ wss.on('connection', (ws, req) => {
         else if (m.t === 'cfg') meta.set(dev, { ...(meta.get(dev) || {}), approve: !!m.approve });
         else if (m.t === 'end') { granted(dev).forEach(v => deny(v, 'ended')); tellAgent(dev); }
         else granted(dev).forEach(v => send(v, data.toString()));
-      } else if (!bin && ws.ok && (m.t !== 'uninstall_self' || ws.boss)) {
+      } else if (!bin && ws.ok && (ws.boss || !String(data).includes('uninstall_self'))) {
         const a = agents.get(dev); if (a) send(a, data.toString());
       }
     } catch (e) { /* ignore malformed messages */ }

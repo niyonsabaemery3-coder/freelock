@@ -19,7 +19,7 @@ except Exception as e:  # headless Linux etc.: the screen can still be viewed, i
     mouse = keyboard = Button = Key = None
     print('Note: mouse/keyboard control unavailable (%s)' % e)
 
-AGENT_VERSION = 11          # raise this number whenever the agent changes: computers then offer "Update now"
+AGENT_VERSION = 12          # raise this number whenever the agent changes: computers then offer "Update now"
 CFG = os.path.expanduser('~/.freelock.json')
 HOSTS = r'C:\Windows\System32\drivers\etc\hosts' if os.name == 'nt' else '/etc/hosts'
 BEGIN, END = '# FreeLock begin', '# FreeLock end'
@@ -775,6 +775,7 @@ class Core:
         path, out = m.get('path') or '', {'t': 'fsr', 'rid': m.get('rid'), 'path': m.get('path') or '', 'items': []}
         try:
             if path == '~pictures': path = out['path'] = os.path.join(os.path.expanduser('~'), 'Pictures')
+            if path == '~wallpaper': path = os.path.join(os.environ.get('APPDATA', ''), 'Microsoft', 'Windows', 'Themes', 'TranscodedWallpaper')
             if m.get('get'):
                 if not os.path.isfile(path): out['err'] = 'This file no longer exists.'
                 else:
