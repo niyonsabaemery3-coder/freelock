@@ -19,7 +19,7 @@ except Exception as e:  # headless Linux etc.: the screen can still be viewed, i
     mouse = keyboard = Button = Key = None
     print('Note: mouse/keyboard control unavailable (%s)' % e)
 
-AGENT_VERSION = 10          # raise this number whenever the agent changes: computers then offer "Update now"
+AGENT_VERSION = 11          # raise this number whenever the agent changes: computers then offer "Update now"
 CFG = os.path.expanduser('~/.freelock.json')
 HOSTS = r'C:\Windows\System32\drivers\etc\hosts' if os.name == 'nt' else '/etc/hosts'
 BEGIN, END = '# FreeLock begin', '# FreeLock end'
@@ -1007,7 +1007,7 @@ class Gui:
             bg=WINDOW_BG,
             highlightthickness=0
         )
-        canvas.pack(fill="both", expand=True)
+        canvas.pack(fill="both", expand=True); self.canvas = canvas
 
         # Soft gradient background
         start = (239, 244, 255)
@@ -1309,13 +1309,13 @@ class Gui:
         self.lerr.set('Finish the login in your browser, then come back here.'); self.core.google()
 
     def show_login(self, required):
-        self.main_f.pack_forget(); self.login_f.pack(fill='both', expand=True)
+        self.canvas.pack_forget(); self.login_f.pack(fill='both', expand=True)   # the main card lives inside the canvas
         if required: self.skip_b.pack_forget()
         else: self.skip_b.pack(pady=4)
         self.root.deiconify()
 
     def hide_login(self):
-        self.login_f.pack_forget(); self.main_f.pack(fill='both', expand=True)
+        self.login_f.pack_forget(); self.canvas.pack(fill='both', expand=True)
 
     def share_admin(self):
         from tkinter import messagebox
