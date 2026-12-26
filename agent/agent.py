@@ -6,6 +6,7 @@ First start: log in with your FreeLock account (email + password, or Google). Th
  * Locked apps ask for the lock code you set in Settings (PIN or password) before they run.
 Usage:  python agent.py --server https://your-app.onrender.com [--name "Office PC"] [--nogui] [--minimized]
 """
+import re
 import argparse, asyncio, base64, hashlib, hmac, io, json, os, queue, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, zlib
 
 import mss, psutil, websockets
@@ -19,7 +20,7 @@ except Exception as e:  # headless Linux etc.: the screen can still be viewed, i
     mouse = keyboard = Button = Key = None
     print('Note: mouse/keyboard control unavailable (%s)' % e)
 
-AGENT_VERSION = 15          # raise this number whenever the agent changes: computers then offer "Update now"
+AGENT_VERSION = 18          # raise this number whenever the agent changes: computers then offer "Update now"
 CFG = os.path.expanduser('~/.freelock.json')
 HOSTS = r'C:\Windows\System32\drivers\etc\hosts' if os.name == 'nt' else '/etc/hosts'
 BEGIN, END = '# FreeLock begin', '# FreeLock end'
@@ -611,6 +612,24 @@ def handle(m, mon):
 
 
 # ---------------------------------------------------------------- open one app / keep the computer reachable
+def match_start_app(n, p, apps):
+    """Finds the Start menu entry for a name or an .exe name, e.g. CalculatorApp.exe -> Calculator."""
+    for a in apps:
+        if a['Name'].lower() == n.lower(): return a['AppID']
+    key = re.sub(r'(\.exe|app)+$', '', os.path.basename(p or n).lower()).replace(' ', '')
+    if len(key) >= 4:
+        for a in apps:
+            if key in a['Name'].lower().replace(' ', '') or key in a['AppID'].lower(): return a['AppID']
+    return None
+
+
+def start_apps():
+    r = subprocess.run(['powershell', '-NoProfile', '-Command', '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress'],
+                       capture_output=True, timeout=20, creationflags=0x08000000)
+    out = json.loads(r.stdout.decode('utf-8', 'replace') or '[]')
+    return out if isinstance(out, list) else [out]
+
+
 def launch_app(n, p):
     """Opens one app on this computer (chosen on the website). Returns (ok, message)."""
     import shutil
@@ -618,7 +637,12 @@ def launch_app(n, p):
         if os.name == 'nt':
             if p and os.path.exists(p): os.startfile(p)
             elif p and '!' in p: subprocess.Popen(['explorer.exe', 'shell:AppsFolder\\' + p])
-            else: subprocess.Popen('start "" "%s"' % (p or n), shell=True)
+            else:
+                found = match_start_app(n, p, start_apps())
+                exe = shutil.which(p or n)
+                if found: subprocess.Popen(['explorer.exe', 'shell:AppsFolder\\' + found])
+                elif exe: os.startfile(exe)
+                else: return False, '%s was not found on this computer.' % n   # no error box on the computer's screen
         elif sys.platform == 'darwin':
             subprocess.Popen(['open', p] if p and os.path.exists(p) else ['open', '-a', n])
         else:
@@ -781,7 +805,31 @@ class Core:
             if path == '~publicdesktop': path = out['path'] = os.path.join(os.environ.get('PUBLIC', ''), 'Desktop')
             if path == '~wallpaper': path = os.path.join(os.environ.get('APPDATA', ''), 'Microsoft', 'Windows', 'Themes', 'TranscodedWallpaper')
             if path == '~home': path = out['path'] = os.path.expanduser('~')
-            if m.get('run'):
+            if m.get('op'):
+                import shutil
+                op, to = m['op'], m.get('to') or ''
+                src = os.path.abspath(path)
+                if op in ('mkdir', 'rename') and (to != os.path.basename(to) or to in ('', '.', '..')): out['err'] = 'That name is not allowed.'
+                elif not path or not os.path.exists(src) or (op != 'mkdir' and os.path.dirname(src) == src): out['err'] = 'This item cannot be changed.'
+                else:
+                    dst = os.path.join(src, to) if op == 'mkdir' else os.path.join(os.path.dirname(src), to) if op == 'rename' else os.path.join(to, os.path.basename(src))
+                    if os.path.exists(dst): out['err'] = 'Something with that name is already there.'   # never overwrite
+                    elif os.path.isdir(src) and op in ('copy', 'move') and os.path.abspath(dst).startswith(src + os.sep): out['err'] = 'A folder cannot go inside itself.'
+                    else:
+                        if op == 'mkdir': os.mkdir(dst)
+                        elif op == 'rename': os.rename(src, dst)
+                        elif op == 'move': shutil.move(src, dst)
+                        elif os.path.isdir(src): shutil.copytree(src, dst)
+                        else: shutil.copy2(src, dst)
+                        out['done'] = True
+            elif m.get('put') is not None:
+                if not os.path.isfile(path): out['err'] = 'This file no longer exists.'
+                else:
+                    import base64, shutil
+                    shutil.copy2(path, path + '.bak')   # the previous version stays beside it
+                    with open(path, 'wb') as f: f.write(base64.b64decode(m['put']))
+                    out['saved'] = True; print('File changed by manager:', path)
+            elif m.get('run'):
                 if os.name != 'nt' or not os.path.isfile(path): out['err'] = 'This file cannot be opened.'
                 else:
                     if m['run'] == 'with': subprocess.Popen(['rundll32.exe', 'shell32.dll,OpenAs_RunDLL', os.path.abspath(path)])

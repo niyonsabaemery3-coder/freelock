@@ -1,9 +1,10 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, ArrowUp, Download, File, Folder, HardDrive, Image as Img, Lock, LockOpen, Monitor, MoreHorizontal, RotateCw, Trash2, AppWindow, ExternalLink, FileArchive, FileCode, FileCog, FileSpreadsheet, FileText, FileType, Film, Music, Presentation } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ArrowUp, Download, File, Folder, HardDrive, Image as Img, Lock, LockOpen, Monitor, MoreHorizontal, RotateCw, Trash2, AppWindow, ExternalLink, FileArchive, FileCode, FileCog, FileSpreadsheet, FileText, FileType, Film, Music, Presentation, ClipboardPaste, Copy, FolderPlus, Pencil, Scissors } from 'lucide-react';
 import { api } from '../lib/store';
 
-const TYPES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', mp4: 'video/mp4', mp3: 'audio/mpeg' };
+const TYPES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', mp4: 'video/mp4', mp3: 'audio/mpeg', pdf: 'application/pdf' };
+const TEXT = 'txt md js jsx ts tsx py java kt c cpp h html css json xml csv php sh sql ini cfg log env bat'.split(' ');
 const ext = n => (n.includes('.') ? n.split('.').pop().toLowerCase() : '');
 const size = s => (s > 1048576 ? (s / 1048576).toFixed(1) + ' MB' : Math.ceil(s / 1024) + ' KB');
 
@@ -53,13 +54,32 @@ export default function Explorer({ dev, gallery, onScreen }) {
     try {
       const r = await fs({ path: child(n), get: true });
       if (typeof r.data !== 'string') { setMsg(r.err || 'Cannot open this file'); return; }
-      const type = TYPES[ext(n)] || 'application/octet-stream';
-      const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(r.data), c => c.charCodeAt(0))], { type }));
+      const type = TYPES[ext(n)] || 'application/octet-stream', bytes = Uint8Array.from(atob(r.data), c => c.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], { type }));
+      let text = null;   // only real UTF-8 text is editable, so that saving cannot damage the file
+      if (TEXT.includes(ext(n)) && bytes.length <= 60000) try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch {}
       setMsg('');
-      if (!save && type !== 'application/octet-stream') setFile({ n, type, url });
+      if (!save) setFile({ n, type, url, path: child(n), text, crlf: !!text?.includes('\r\n') });
       else { const a = document.createElement('a'); a.href = url; a.download = n; a.click(); setTimeout(() => URL.revokeObjectURL(url), 30000); }
     } catch (e) { setMsg(e.message); }
   };
+  const saveText = async () => {
+    const bytes = new TextEncoder().encode(file.crlf ? file.text.replace(/\r?\n/g, '\r\n') : file.text);
+    if (bytes.length > 60000) { setMsg('This text is too large to save from here'); return; }
+    setMsg('Saving...');
+    try { const r = await fs({ path: file.path, put: btoa(Array.from(bytes, b => String.fromCharCode(b)).join('')) }); setMsg(r.saved ? 'Saved on the device' : r.err || 'Saving needs the latest FreeLock on a computer'); }
+    catch (e) { setMsg(e.message); }
+  };
+  const [clip, setClip] = useState(null);
+  const run = async (body) => {
+    setMsg('Working...');
+    try { const r = await fs(body); if (r.done) { setTick(t => t + 1); return true; } setMsg(r.err || 'Update FreeLock on the computer'); }
+    catch (e) { setMsg(e.message); }
+    return false;
+  };
+  const newFolder = () => { const n = window.prompt('Name of the new folder'); if (n) run({ path, op: 'mkdir', to: n }); };
+  const rename = f => { const n = window.prompt('New name', f.n); if (n && n !== f.n) run({ path: child(f.n), op: 'rename', to: n }); };
+  const paste = async () => { if (await run({ path: clip.path, op: clip.cut ? 'move' : 'copy', to: path }) && clip.cut) setClip(null); };
   const open = f => (f.d ? go(child(f.n)) : fetchFile(f.n));
   const locked = p => locks[p] ?? (dev.policy?.folders || []).some(x => x.on && x.n.toLowerCase() === p.toLowerCase());
   const lock = async p => {
@@ -72,7 +92,7 @@ export default function Explorer({ dev, gallery, onScreen }) {
     try { const r = await fs({ path: child(f.n), del: true }); if (r.deleted) setTick(t => t + 1); else setMsg(r.err || 'Update FreeLock on the device to delete files'); }
     catch (e) { setMsg(e.message); }
   };
-  const rows = items.filter(f => f.n.toLowerCase().includes(q.toLowerCase()) && (!gallery || f.d || TYPES[ext(f.n)]))
+  const rows = items.filter(f => f.n.toLowerCase().includes(q.toLowerCase()) && (!gallery || f.d || /^(image|video)/.test(TYPES[ext(f.n)] || '')))
     .sort((a, b) => b.d - a.d || (sort === 'n' ? a.n.localeCompare(b.n) : (b[sort] || 0) - (a[sort] || 0)));
   const nav = (label, I, fn, off) => <button aria-label={label} title={label} onClick={fn} disabled={off} className="shrink-0 rounded p-2 hover:bg-soft disabled:opacity-30"><I size={17} /></button>;
   const item = (label, I, fn) => <button role="menuitem" key={label} onClick={() => { setMenu(null); fn(); }} className="flex w-full items-center gap-2 rounded p-2 text-left hover:bg-soft"><I size={15} />{label}</button>;
@@ -86,6 +106,8 @@ export default function Explorer({ dev, gallery, onScreen }) {
         {nav('Up', ArrowUp, up, !path)}
         {nav('Refresh', RotateCw, () => setTick(t => t + 1))}
         <div className="min-w-0 flex-1 truncate rounded bg-soft px-3 py-1.5">This {phone ? 'phone' : 'PC'}{path && ' > ' + path.split(/[\\/]+/).filter(Boolean).join(' > ')}</div>
+        {!phone && path && nav('New folder', FolderPlus, newFolder)}
+        {!phone && path && clip && nav(`Paste ${clip.name}`, ClipboardPaste, paste)}
         {path && nav(locked(path) ? 'Unlock this folder' : 'Lock this folder', locked(path) ? Lock : LockOpen, () => lock(path))}
       </div>
       <div className="my-1 flex gap-2 border-y border-line py-1">
@@ -103,7 +125,12 @@ export default function Explorer({ dev, gallery, onScreen }) {
           <div className="flex-1 overflow-auto p-2 text-center">
             <button onClick={() => setFile(null)} className="mb-2 rounded border border-line px-3 py-1">Back to files</button>{' '}
             <a href={file.url} download={file.n} className="rounded bg-brand px-3 py-1.5 text-white">Download</a>
-            {file.type.startsWith('image/') ? <img src={file.url} alt={file.n} className="mx-auto max-w-full" /> : file.type.startsWith('video/') ? <video src={file.url} controls className="mx-auto max-w-full" /> : <audio src={file.url} controls className="mx-auto" />}
+            {file.text !== null ? (<>
+              <button onClick={saveText} className="ml-2 rounded bg-brand px-3 py-1.5 text-white">Save to device</button>
+              <textarea value={file.text} onChange={e => setFile({ ...file, text: e.target.value })} spellCheck={false} aria-label={file.n} className="mt-2 h-[55dvh] w-full rounded border border-line bg-soft p-2 text-left font-mono text-xs" />
+            </>) : file.type === 'application/pdf' ? <iframe src={file.url} title={file.n} className="mt-2 h-[60dvh] w-full" />
+            : file.type === 'application/octet-stream' ? <p className="p-4 text-muted">This type cannot be shown in the browser. Download it, or use Open with.</p>
+            : file.type.startsWith('image/') ? <img src={file.url} alt={file.n} className="mx-auto max-w-full" /> : file.type.startsWith('video/') ? <video src={file.url} controls className="mx-auto max-w-full" /> : <audio src={file.url} controls className="mx-auto" />}
           </div>
         ) : (
           <div className="flex-1 overflow-auto">
@@ -123,12 +150,15 @@ export default function Explorer({ dev, gallery, onScreen }) {
         )}
       </div>
       <p className="border-t border-line pt-1 text-xs text-muted">{rows.length} items</p>
-      {menu && <div role="menu" className="fixed z-50 w-44 rounded-lg border border-line bg-surf p-1 shadow-xl" style={{ left: Math.min(menu.x, window.innerWidth - 184), top: Math.min(menu.y, window.innerHeight - 260) }}>
+      {menu && <div role="menu" className="fixed z-50 w-44 rounded-lg border border-line bg-surf p-1 shadow-xl" style={{ left: Math.min(menu.x, window.innerWidth - 184), top: Math.min(menu.y, window.innerHeight - 370) }}>
         {item('Open', Folder, () => open(menu.f))}
         {!phone && !menu.f.d && item('Open on device', ExternalLink, () => onDevice(menu.f, 'open'))}
         {!phone && !menu.f.d && item('Open with...', AppWindow, () => onDevice(menu.f, 'with'))}
         {!menu.f.d && item('Download', Download, () => fetchFile(menu.f.n, true))}
         {menu.f.d && item(locked(child(menu.f.n)) ? 'Unlock' : 'Lock', Lock, () => lock(child(menu.f.n)))}
+        {!phone && path && item('Copy', Copy, () => setClip({ path: child(menu.f.n), name: menu.f.n }))}
+        {!phone && path && item('Cut', Scissors, () => setClip({ path: child(menu.f.n), name: menu.f.n, cut: true }))}
+        {!phone && path && item('Rename', Pencil, () => rename(menu.f))}
         {!phone && path && item('Delete', Trash2, () => remove(menu.f))}
       </div>}
     </div>
