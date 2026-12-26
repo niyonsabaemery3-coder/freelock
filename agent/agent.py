@@ -19,7 +19,7 @@ except Exception as e:  # headless Linux etc.: the screen can still be viewed, i
     mouse = keyboard = Button = Key = None
     print('Note: mouse/keyboard control unavailable (%s)' % e)
 
-AGENT_VERSION = 13          # raise this number whenever the agent changes: computers then offer "Update now"
+AGENT_VERSION = 14          # raise this number whenever the agent changes: computers then offer "Update now"
 CFG = os.path.expanduser('~/.freelock.json')
 HOSTS = r'C:\Windows\System32\drivers\etc\hosts' if os.name == 'nt' else '/etc/hosts'
 BEGIN, END = '# FreeLock begin', '# FreeLock end'
@@ -780,7 +780,16 @@ class Core:
                 path = out['path'] = one if os.environ.get('OneDrive') and os.path.isdir(one) else os.path.join(os.path.expanduser('~'), 'Desktop')
             if path == '~publicdesktop': path = out['path'] = os.path.join(os.environ.get('PUBLIC', ''), 'Desktop')
             if path == '~wallpaper': path = os.path.join(os.environ.get('APPDATA', ''), 'Microsoft', 'Windows', 'Themes', 'TranscodedWallpaper')
-            if m.get('get'):
+            if m.get('del'):
+                if os.name != 'nt' or not os.path.exists(path) or os.path.dirname(os.path.abspath(path)) == os.path.abspath(path): out['err'] = 'This item cannot be deleted.'
+                else:
+                    import ctypes
+                    from ctypes import wintypes as w
+                    class OP(ctypes.Structure): _fields_ = [('h', w.HWND), ('f', w.UINT), ('src', w.LPCWSTR), ('dst', w.LPCWSTR), ('fl', ctypes.c_ushort), ('ab', w.BOOL), ('map', ctypes.c_void_p), ('t', w.LPCWSTR)]
+                    op = OP(None, 3, os.path.abspath(path) + '\0', None, 0x40 | 0x10 | 0x4 | 0x400, False, None, None)   # delete, to the Recycle Bin
+                    out['deleted'] = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0 and not op.ab
+                    if not out['deleted']: out['err'] = 'Windows could not delete this item.'
+            elif m.get('get'):
                 if not os.path.isfile(path): out['err'] = 'This file no longer exists.'
                 else:
                     with open(path, 'rb') as f: raw = f.read(8 * 1024 * 1024 + 1)
@@ -808,7 +817,7 @@ class Core:
                     if not d and e is not None:
                         try: s = e.stat().st_size
                         except OSError: pass
-                    out['items'].append({'n': n, 'd': d, 's': s})
+                    out['items'].append({'n': n, 'd': d, 's': s, 'm': int(os.path.getmtime(os.path.join(path, n))) if os.path.exists(os.path.join(path, n)) else 0})
         except PermissionError: out['err'] = 'This computer does not allow FreeLock to open this folder. Close FreeLock and open it with "Run as administrator", or choose another folder.'
         except FileNotFoundError: out['err'] = 'This folder no longer exists. Go back and choose another one.'
         except NotADirectoryError: out['err'] = 'This is a file, not a folder.'

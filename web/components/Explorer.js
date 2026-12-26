@@ -1,0 +1,109 @@
+'use client';
+import { useEffect, useState } from 'react';
+import { ArrowLeft, ArrowRight, ArrowUp, Download, File, Folder, HardDrive, Image as Img, Lock, LockOpen, Monitor, MoreHorizontal, RotateCw, Trash2 } from 'lucide-react';
+import { api } from '../lib/store';
+
+const TYPES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', mp4: 'video/mp4', mp3: 'audio/mpeg' };
+const ext = n => (n.includes('.') ? n.split('.').pop().toLowerCase() : '');
+const size = s => (s > 1048576 ? (s / 1048576).toFixed(1) + ' MB' : Math.ceil(s / 1024) + ' KB');
+
+export default function Explorer({ dev, gallery }) {
+  const phone = dev.type === 'phone', start = gallery ? '~pictures' : '';
+  const [hist, setHist] = useState({ list: [start], i: 0 }), [path, setPath] = useState(''), [items, setItems] = useState([]), [msg, setMsg] = useState('');
+  const [q, setQ] = useState(''), [sort, setSort] = useState('n'), [menu, setMenu] = useState(null), [file, setFile] = useState(null), [tick, setTick] = useState(0), [locks, setLocks] = useState({});
+  const want = hist.list[hist.i], fs = body => api(`/devices/${dev.devId}/fs`, body);
+  useEffect(() => {
+    let gone = false; setMsg('Loading...'); setItems([]); setQ('');
+    fs({ path: want }).then(r => { if (gone) return; setItems(r.items || []); setPath(r.path || want); setMsg(r.err || ''); }).catch(e => !gone && setMsg(e.message));
+    return () => { gone = true; };
+  }, [want, tick, dev.devId]);
+  useEffect(() => () => { if (file) URL.revokeObjectURL(file.url); }, [file]);
+
+  const go = p => { setFile(null); setHist(h => ({ list: [...h.list.slice(0, h.i + 1), p], i: h.i + 1 })); };
+  const sep = phone || path.startsWith('/') ? '/' : '\\';
+  const child = n => (path ? path.replace(/[\\/]+$/, '') + sep + n : n);
+  const up = () => { const p = path.replace(/[\\/]+$/, ''), i = p.lastIndexOf(sep); go(i <= 0 ? '' : p.slice(0, i) + (p[i - 1] === ':' ? sep : '')); };
+  const fetchFile = async (n, save) => {
+    setMsg(`Getting ${n}...`);
+    try {
+      const r = await fs({ path: child(n), get: true });
+      if (typeof r.data !== 'string') { setMsg(r.err || 'Cannot open this file'); return; }
+      const type = TYPES[ext(n)] || 'application/octet-stream';
+      const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(r.data), c => c.charCodeAt(0))], { type }));
+      setMsg('');
+      if (!save && type !== 'application/octet-stream') setFile({ n, type, url });
+      else { const a = document.createElement('a'); a.href = url; a.download = n; a.click(); setTimeout(() => URL.revokeObjectURL(url), 30000); }
+    } catch (e) { setMsg(e.message); }
+  };
+  const open = f => (f.d ? go(child(f.n)) : fetchFile(f.n));
+  const locked = p => locks[p] ?? (dev.policy?.folders || []).some(x => x.on && x.n.toLowerCase() === p.toLowerCase());
+  const lock = async p => {
+    const on = !locked(p);
+    try { await api('/lock', { kind: 'folders', n: p, set: { [dev.devId]: on } }); setLocks(l => ({ ...l, [p]: on })); setMsg(on ? `Locked: ${p}` : `Unlocked: ${p}`); }
+    catch (e) { setMsg(e.message); }
+  };
+  const remove = async f => {
+    if (!window.confirm(`Move ${f.n} on ${dev.name} to the Recycle Bin?`)) return;
+    try { const r = await fs({ path: child(f.n), del: true }); if (r.deleted) setTick(t => t + 1); else setMsg(r.err || 'Update FreeLock on the device to delete files'); }
+    catch (e) { setMsg(e.message); }
+  };
+  const rows = items.filter(f => f.n.toLowerCase().includes(q.toLowerCase()) && (!gallery || f.d || TYPES[ext(f.n)]))
+    .sort((a, b) => b.d - a.d || (sort === 'n' ? a.n.localeCompare(b.n) : (b[sort] || 0) - (a[sort] || 0)));
+  const nav = (label, I, fn, off) => <button aria-label={label} title={label} onClick={fn} disabled={off} className="shrink-0 rounded p-2 hover:bg-soft disabled:opacity-30"><I size={17} /></button>;
+  const item = (label, I, fn) => <button role="menuitem" key={label} onClick={() => { setMenu(null); fn(); }} className="flex w-full items-center gap-2 rounded p-2 text-left hover:bg-soft"><I size={15} />{label}</button>;
+  const context = (e, f) => { e.preventDefault(); e.stopPropagation(); setMenu({ f, x: e.clientX, y: e.clientY }); };
+
+  return (
+    <div className="flex h-full flex-col text-sm" onClick={() => menu && setMenu(null)}>
+      <div className="flex items-center gap-1">
+        {nav('Back', ArrowLeft, () => { setFile(null); setHist(h => ({ ...h, i: h.i - 1 })); }, !hist.i)}
+        {nav('Forward', ArrowRight, () => setHist(h => ({ ...h, i: h.i + 1 })), hist.i >= hist.list.length - 1)}
+        {nav('Up', ArrowUp, up, !path)}
+        {nav('Refresh', RotateCw, () => setTick(t => t + 1))}
+        <div className="min-w-0 flex-1 truncate rounded bg-soft px-3 py-1.5">This {phone ? 'phone' : 'PC'}{path && ' > ' + path.split(/[\\/]+/).filter(Boolean).join(' > ')}</div>
+        {path && nav(locked(path) ? 'Unlock this folder' : 'Lock this folder', locked(path) ? Lock : LockOpen, () => lock(path))}
+      </div>
+      <div className="my-1 flex gap-2 border-y border-line py-1">
+        <input type="search" value={q} onChange={e => setQ(e.target.value)} placeholder="Search this folder" aria-label="Search this folder" className="min-w-0 flex-1 rounded bg-soft px-3 py-1" />
+        <select value={sort} onChange={e => setSort(e.target.value)} aria-label="Sort by" className="rounded bg-soft px-2"><option value="n">Name</option><option value="m">Date</option><option value="s">Size</option></select>
+      </div>
+      {msg && <p role="status" className="py-1 text-center text-muted">{msg}</p>}
+      <div className="flex min-h-0 flex-1">
+        <aside className="hidden w-40 shrink-0 border-r border-line pr-1 md:block">
+          {item(phone ? 'This phone' : 'This PC', Monitor, () => go(''))}
+          {!phone && item('Desktop', HardDrive, () => go('~desktop'))}
+          {item('Pictures', Img, () => go('~pictures'))}
+        </aside>
+        {file ? (
+          <div className="flex-1 overflow-auto p-2 text-center">
+            <button onClick={() => setFile(null)} className="mb-2 rounded border border-line px-3 py-1">Back to files</button>{' '}
+            <a href={file.url} download={file.n} className="rounded bg-brand px-3 py-1.5 text-white">Download</a>
+            {file.type.startsWith('image/') ? <img src={file.url} alt={file.n} className="mx-auto max-w-full" /> : file.type.startsWith('video/') ? <video src={file.url} controls className="mx-auto max-w-full" /> : <audio src={file.url} controls className="mx-auto" />}
+          </div>
+        ) : (
+          <div className="flex-1 overflow-auto">
+            {rows.map(f => (
+              <div key={f.n} onContextMenu={e => context(e, f)} className="flex min-h-10 items-center gap-2 rounded px-2 hover:bg-soft">
+                <button onClick={() => open(f)} className="flex min-w-0 flex-1 items-center gap-2 py-2 text-left">
+                  <span className="relative">{f.d ? <Folder size={18} className="fill-amber-300 text-amber-500" /> : TYPES[ext(f.n)] ? <Img size={18} /> : <File size={18} />}{f.d && locked(child(f.n)) && <Lock size={10} className="absolute -left-1 -top-1 text-blue-600" />}</span>
+                  <span className="truncate">{f.n}</span>
+                </button>
+                <span className="hidden w-32 text-muted md:block">{f.m ? new Date(f.m * 1000).toLocaleDateString() : ''}</span>
+                <span className="hidden w-24 text-muted md:block">{f.d ? 'File folder' : (ext(f.n).toUpperCase() || 'File')}</span>
+                <span className="w-16 text-right text-muted">{f.d ? '' : size(f.s)}</span>
+                <button aria-label={`Options for ${f.n}`} onClick={e => context(e, f)} className="p-2"><MoreHorizontal size={16} /></button>
+              </div>))}
+            {!rows.length && !msg && <p className="p-4 text-center text-muted">No items</p>}
+          </div>
+        )}
+      </div>
+      <p className="border-t border-line pt-1 text-xs text-muted">{rows.length} items</p>
+      {menu && <div role="menu" className="fixed z-50 w-44 rounded-lg border border-line bg-surf p-1 shadow-xl" style={{ left: Math.min(menu.x, window.innerWidth - 184), top: Math.min(menu.y, window.innerHeight - 180) }}>
+        {item('Open', Folder, () => open(menu.f))}
+        {!menu.f.d && item('Download', Download, () => fetchFile(menu.f.n, true))}
+        {menu.f.d && item(locked(child(menu.f.n)) ? 'Unlock' : 'Lock', Lock, () => lock(child(menu.f.n)))}
+        {!phone && path && item('Delete', Trash2, () => remove(menu.f))}
+      </div>}
+    </div>
+  );
+}
