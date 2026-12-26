@@ -6,7 +6,7 @@ First start: log in with your FreeLock account (email + password, or Google). Th
  * Locked apps ask for the lock code you set in Settings (PIN or password) before they run.
 Usage:  python agent.py --server https://your-app.onrender.com [--name "Office PC"] [--nogui] [--minimized]
 """
-import re
+import re, tempfile
 import argparse, asyncio, base64, hashlib, hmac, io, json, os, queue, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, zlib
 
 import mss, psutil, websockets
@@ -20,7 +20,7 @@ except Exception as e:  # headless Linux etc.: the screen can still be viewed, i
     mouse = keyboard = Button = Key = None
     print('Note: mouse/keyboard control unavailable (%s)' % e)
 
-AGENT_VERSION = 20          # raise this number whenever the agent changes: computers then offer "Update now"
+AGENT_VERSION = 21          # raise this number whenever the agent changes: computers then offer "Update now"
 CFG = os.path.expanduser('~/.freelock.json')
 HOSTS = r'C:\Windows\System32\drivers\etc\hosts' if os.name == 'nt' else '/etc/hosts'
 BEGIN, END = '# FreeLock begin', '# FreeLock end'
@@ -636,6 +636,37 @@ VK = {'Enter': 0x0D, 'Backspace': 0x08, 'Tab': 0x09, 'Escape': 0x1B, 'ArrowLeft'
       'Delete': 0x2E, 'Home': 0x24, 'End': 0x23, 'PageUp': 0x21, 'PageDown': 0x22, ' ': 0x20, 'Shift': 0x10, 'Control': 0x11, 'Alt': 0x12, 'Meta': 0x5B}
 
 
+# chromium browsers and most Electron apps (Discord, Slack, Teams, VS Code...) are single-instance by default and
+# ignore a second launch, and some fail to draw at all off the one interactive desktop until GPU use is turned off.
+# A fresh, separate profile forces a real second copy on the isolated desktop instead of just waking the existing one.
+_CHROMIUM = {'chrome.exe', 'msedge.exe', 'brave.exe', 'vivaldi.exe', 'opera.exe', 'discord.exe', 'slack.exe', 'code.exe', 'teams.exe', 'whatsapp.exe'}
+
+
+def solo_launch_args(exe, args, no_gpu=False):
+    base = os.path.basename(exe).lower()
+    prof = tempfile.mkdtemp(prefix='fl_')
+    if base == 'firefox.exe': extra = ' -no-remote -profile "%s"' % prof + (' -safe-mode' if no_gpu else '')
+    elif base in _CHROMIUM: extra = ' --user-data-dir="%s" --no-first-run' % prof + (' --disable-gpu --disable-gpu-compositing --use-gl=swiftshader' if no_gpu else ' --disable-gpu-sandbox')
+    else: extra = ''
+    return (args or '') + extra
+
+
+def _permissive_sa():
+    """A NULL DACL (allow-everyone) security descriptor, so a sandboxed app's helper/GPU processes can always open
+    this desktop too -- the default one from CreateDesktop(None) can be too narrow for multi-process apps."""
+    import ctypes
+    from ctypes import wintypes
+    adv = ctypes.windll.advapi32
+
+    class SECURITY_ATTRIBUTES(ctypes.Structure):
+        _fields_ = [('nLength', wintypes.DWORD), ('lpSecurityDescriptor', ctypes.c_void_p), ('bInheritHandle', wintypes.BOOL)]
+    sd = ctypes.create_string_buffer(64)
+    adv.InitializeSecurityDescriptor(ctypes.byref(sd), 1)
+    adv.SetSecurityDescriptorDacl(ctypes.byref(sd), True, None, False)
+    sa = SECURITY_ATTRIBUTES(); sa.nLength = ctypes.sizeof(sa); sa.lpSecurityDescriptor = ctypes.cast(sd, ctypes.c_void_p); sa.bInheritHandle = True
+    return sa, sd   # sd must stay alive as long as sa is used
+
+
 def _winsta_name():
     import ctypes
     from ctypes import wintypes
@@ -712,10 +743,12 @@ class SoloApp:
     def __init__(self, label):
         import ctypes
         self.name = 'FreeLock-' + re.sub(r'\W+', '', label)[:24] + '-' + str(os.getpid())
-        self.hdesk = ctypes.windll.user32.CreateDesktopW(self.name, None, None, 0, 0x10000000, None)   # GENERIC_ALL
+        sa, self._sd = _permissive_sa()
+        self.hdesk = ctypes.windll.user32.CreateDesktopW(self.name, None, None, 0, 0x10000000, ctypes.byref(sa))   # GENERIC_ALL
         self.size = (ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1))
         self.img, self.lock, self.hwnd, self.proc, self.stop = None, threading.Lock(), None, None, False
         self.ready = bool(self.hdesk)
+        self.exe = self.args = ''; self.born = time.time(); self.retried = False
         if self.ready: self.thread = threading.Thread(target=self._pump, daemon=True); self.thread.start()
 
     def _pump(self):
@@ -726,12 +759,28 @@ class SoloApp:
                 if not self.hwnd: self.hwnd = top_window(self.hdesk)
                 im = grab_desktop_pixels(*self.size)
                 with self.lock: self.img = im
+                # a GPU-rendered window can come up solid black on an inactive desktop; after it has had time to
+                # draw, if it is still black, relaunch the same app once with GPU rendering turned off instead
+                if not self.retried and self.hwnd and 2 < time.time() - self.born < 3 and os.path.basename(self.exe).lower() in _CHROMIUM | {'firefox.exe'}:
+                    small = im.resize((8, 8), Image.BILINEAR)
+                    if max(small.convert('L').getdata()) < 12:
+                        self.retried = True; threading.Thread(target=self._restart_no_gpu, daemon=True).start()
             except Exception: pass
             time.sleep(1 / 20)
 
-    def launch(self, exe, args=''):
+    def _restart_no_gpu(self):
+        import ctypes
+        try:
+            if self.proc: ctypes.windll.kernel32.TerminateProcess(self.proc, 0)
+        except Exception: pass
+        self.hwnd = None
+        self.launch(self.exe, self.args, no_gpu=True)
+
+    def launch(self, exe, args='', no_gpu=False):
         import ctypes
         from ctypes import wintypes
+        self.exe, self.args = exe, args
+        args = solo_launch_args(exe, args, no_gpu)
         class STARTUPINFO(ctypes.Structure):
             _fields_ = [('cb', wintypes.DWORD), ('lpReserved', wintypes.LPWSTR), ('lpDesktop', wintypes.LPWSTR), ('lpTitle', wintypes.LPWSTR),
                         ('dwX', wintypes.DWORD), ('dwY', wintypes.DWORD), ('dwXSize', wintypes.DWORD), ('dwYSize', wintypes.DWORD),
@@ -745,7 +794,7 @@ class SoloApp:
         pi = PROCESS_INFORMATION()
         cmd = ctypes.create_unicode_buffer('"%s" %s' % (exe, args or ''))
         ok = ctypes.windll.kernel32.CreateProcessW(None, cmd, None, None, False, 0x08000000, None, os.path.dirname(exe) or None, ctypes.byref(si), ctypes.byref(pi))
-        if ok: self.proc = pi.hProcess
+        if ok: self.proc = pi.hProcess; self.born = time.time()
         return bool(ok)
 
     def frame(self):
