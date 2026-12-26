@@ -20,7 +20,7 @@ except Exception as e:  # headless Linux etc.: the screen can still be viewed, i
     mouse = keyboard = Button = Key = None
     print('Note: mouse/keyboard control unavailable (%s)' % e)
 
-AGENT_VERSION = 18          # raise this number whenever the agent changes: computers then offer "Update now"
+AGENT_VERSION = 19          # raise this number whenever the agent changes: computers then offer "Update now"
 CFG = os.path.expanduser('~/.freelock.json')
 HOSTS = r'C:\Windows\System32\drivers\etc\hosts' if os.name == 'nt' else '/etc/hosts'
 BEGIN, END = '# FreeLock begin', '# FreeLock end'
@@ -575,6 +575,62 @@ def on_ack(st):
         if st['good'] >= 30: st['lvl'] = max(0, st.get('lvl', 1) - 1); st['good'] = 0
 
 
+# ---------------------------------------------------------------- one app only: find its window (Windows)
+def list_windows():
+    """[(handle, title, exe)] of the visible top-level windows."""
+    if os.name != 'nt': return []
+    import ctypes
+    from ctypes import wintypes
+    u, found = ctypes.windll.user32, []
+    def each(h, _):
+        n = u.GetWindowTextLengthW(wintypes.HWND(h))
+        if n and u.IsWindowVisible(wintypes.HWND(h)):
+            buf = ctypes.create_unicode_buffer(n + 1); u.GetWindowTextW(wintypes.HWND(h), buf, n + 1)
+            pid = wintypes.DWORD(); u.GetWindowThreadProcessId(wintypes.HWND(h), ctypes.byref(pid))
+            try: exe = psutil.Process(pid.value).name().lower()
+            except Exception: exe = ''
+            if buf.value != 'Program Manager' and pid.value != os.getpid(): found.append((h, buf.value, exe))
+        return True
+    u.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(each), 0)
+    return found
+
+
+def find_window(n, p, before):
+    """Waits up to 12 s for the app's window: by program name or title, else the new window that appeared."""
+    exe = os.path.basename(p or '').lower()
+    name = n.lower()
+    for i in range(48):
+        wins = list_windows()
+        for h, title, e in wins:
+            if (exe.endswith('.exe') and e == exe) or name in title.lower(): return h
+        if i >= 8:
+            for h, title, e in wins:
+                if h not in before: return h
+        time.sleep(0.25)
+    return None
+
+
+def bring_front(h):
+    import ctypes
+    from ctypes import wintypes
+    u, w = ctypes.windll.user32, wintypes.HWND(h)
+    u.ShowWindow(w, 9 if u.IsIconic(w) else 5)
+    u.keybd_event(0x12, 0, 0, 0); u.keybd_event(0x12, 0, 2, 0)      # Windows only lets the foreground change after a key press
+    u.SetForegroundWindow(w)
+
+
+def window_area(h):
+    """The window's rectangle, in the same shape as an mss monitor. None when it is closed or minimized."""
+    import ctypes
+    from ctypes import wintypes
+    u, w = ctypes.windll.user32, wintypes.HWND(h)
+    if not u.IsWindow(w) or u.IsIconic(w): return None
+    r = wintypes.RECT()
+    if ctypes.windll.dwmapi.DwmGetWindowAttribute(w, 9, ctypes.byref(r), ctypes.sizeof(r)) != 0: u.GetWindowRect(w, ctypes.byref(r))
+    if r.right - r.left < 50 or r.bottom - r.top < 50: return None
+    return {'left': r.left, 'top': r.top, 'width': r.right - r.left, 'height': r.bottom - r.top}
+
+
 async def stream(ws, st, mon):
     """Real-time pacing, like a video call: at most 2 frames travel at a time, so the picture is never old. The viewer says 'ack' for each frame it draws."""
     last, sent = None, 0
@@ -586,7 +642,11 @@ async def stream(ws, st, mon):
                 if time.time() - sent > 2: st['inflight'] = 0; st['times'] = []      # acknowledgements got lost: start again
                 await asyncio.sleep(0.008); continue
             t0 = time.time(); size, q = LEVELS[st.get('lvl', 1)]
-            crc, jpg = await asyncio.to_thread(grab_jpeg, sc, mon, size, q)
+            area = mon
+            if st.get('win'):
+                area = st['area'] = window_area(st['win'])
+                if area is None: await asyncio.sleep(0.3); continue      # app closed or minimized: show nothing else
+            crc, jpg = await asyncio.to_thread(grab_jpeg, sc, area, size, q)
             if crc != last or time.time() - sent > 1:        # screen did not change: send nothing (fast + saves data)
                 await ws.send(jpg); last, sent = crc, time.time()
                 st['inflight'] = st.get('inflight', 0) + 1; st.setdefault('times', []).append(sent)
@@ -971,9 +1031,17 @@ class Core:
                                 if self.scan_evt: self.scan_evt.set()
                             elif t == 'viewers':
                                 st['n'] = m['n']; st['inflight'] = 0; st['times'] = []
+                                if not m['n']: st['win'] = st['area'] = None
                                 self.ui.emit('state', 'busy' if m['n'] else 'online', ('Connected: %s' % ', '.join(m.get('ips') or ['someone'])) if m['n'] else 'Online - ready for connections', m['n'], m.get('ips') or [])
                             elif t == 'launch' and st['n'] > 0:
+                                before = {w[0] for w in list_windows()}
                                 ok, msg = await asyncio.to_thread(launch_app, str(m.get('n', '')), str(m.get('p', '')))
+                                st['win'] = st['area'] = None
+                                if ok and m.get('solo'):
+                                    h = await asyncio.to_thread(find_window, str(m.get('n', '')), str(m.get('p', '')), before)
+                                    if h:
+                                        bring_front(h); st['area'] = window_area(h); st['win'] = h
+                                    else: ok, msg = False, 'The app window was not found, so the whole screen is shown.'
                                 await ws.send(json.dumps({'t': 'launched', 'n': m.get('n', ''), 'ok': ok, 'msg': msg}))
                             elif t == 'uninstall_self' and st['n'] > 0:
                                 await ws.send(json.dumps({'t': 'launched', 'n': 'FreeLock', 'ok': False, 'msg': 'FreeLock is being removed from this computer.'}))
@@ -984,12 +1052,15 @@ class Core:
                                 else: msg = 'Uninstall is not supported on this computer yet.'
                                 await ws.send(json.dumps({'t': 'launched', 'n': m.get('n', ''), 'ok': False, 'msg': msg}))
                             elif t == 'wake' and st['n'] > 0: wake_screen()
+                            elif t == 'unfocus' and st['n'] > 0: st['win'] = st['area'] = None
                             elif t == 'allow': TEMP[(m['kind'], str(m['n']).lower())] = time.time() + int(m['secs'])
                             elif t == 'fs': threading.Thread(target=self.do_fs, args=(m,), daemon=True).start()
                             elif t == 'request': self.ui.emit('request', m['rid'], m.get('ip', '?'), bool(m.get('keyed')))
                             elif t == 'cancel': self.ui.emit('cancel', m['rid'])
                             elif t == 'error': self.ui.emit('state', 'error', m['msg'], 0, []); print(m['msg']); return
-                            elif st['n'] > 0: handle(m, mon)
+                            elif st['n'] > 0:
+                                if not st.get('win'): handle(m, mon)
+                                elif st.get('area'): handle(m, st['area'])
                     finally:
                         task.cancel(); inv.cancel(); st['n'] = 0; self.ws = None
             except (OSError, websockets.WebSocketException) as e:

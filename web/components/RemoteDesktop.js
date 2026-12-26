@@ -12,6 +12,7 @@ export default function RemoteDesktop({ dev, send, note, live, status, onClose, 
   const [apps, setApps] = useState(null), [q, setQ] = useState(''), [start, setStart] = useState(false), [menu, setMenu] = useState(null);
   const [open, setOpen] = useState([]), [order, setOrder] = useState([]), [big, setBig] = useState({}), [pos, setPos] = useState({});
   const [desk, setDesk] = useState([]);
+  const [solo, setSolo] = useState('');   // name of the one app being shown, '' = whole device
   const [own, setOwn] = useState(''), [real, setReal] = useState(''), [now, setNow] = useState(null), drag = useRef(null);
 
   useEffect(() => {   // every app of the device, refreshed so that changes there show up here
@@ -47,17 +48,19 @@ export default function RemoteDesktop({ dev, send, note, live, status, onClose, 
     catch (e) { window.alert(e.message); }
   };
   const front = id => setOrder(o => [...o.filter(x => x !== id), id]);
+  const leaveSolo = () => { if (solo) { setSolo(''); send({ t: 'unfocus' }); } };
   const show = id => {
     // controlling a computer from a phone: go full screen and turn sideways (supported on Android browsers)
     if (id === 'screen' && !phone && window.matchMedia('(pointer: coarse) and (max-width: 767px)').matches) document.documentElement.requestFullscreen?.().then(() => window.screen.orientation?.lock('landscape')).catch(() => {});
     setOpen(o => (o.includes(id) ? o : [...o, id])); front(id); setStart(false); };
   const hide = id => setOrder(o => o.filter(x => x !== id));
-  const close = id => { setOpen(o => o.filter(x => x !== id)); hide(id); };
+  const close = id => { if (id === 'screen') leaveSolo(); setOpen(o => o.filter(x => x !== id)); hide(id); };
   const top = order[order.length - 1];
   const launch = a => {
     setStart(false); setMenu(null); show('screen');
     try { localStorage.setItem(usedKey, JSON.stringify({ ...used, [a.n]: (used[a.n] || 0) + 1 })); } catch {}
-    const go = () => send({ t: 'launch', n: a.n, p: a.p });
+    if (!phone) setSolo(a.n);
+    const go = () => send({ t: 'launch', n: a.n, p: a.p, solo: !phone });
     if (a.on) api(`/devices/${dev.devId}/allow`, { kind: 'apps', n: a.n, minutes: 10 }).catch(() => {}).then(go); else go();
   };
   const removeApp = a => { setMenu(null); if (window.confirm(`Uninstall ${a.n} from ${dev.name}?`)) { send({ t: 'uninstall', n: a.n, p: a.p }); show('screen'); } };
@@ -77,7 +80,7 @@ export default function RemoteDesktop({ dev, send, note, live, status, onClose, 
     </button>);
   const tool = (label, I, fn, extra = '') => <button aria-label={label} title={label} onClick={fn} className={'grid h-11 w-11 shrink-0 place-items-center rounded-md hover:bg-soft ' + extra}><I size={22} /></button>;
   const win = (id, title, children) => {
-    const z = order.indexOf(id), full = phone || big[id], p = pos[id] || { x: 0, y: 0 };
+    const alone = id === 'screen' && !!solo, z = order.indexOf(id), full = alone || phone || big[id], p = pos[id] || { x: 0, y: 0 };
     return (
       <section key={id} aria-label={title} onPointerDown={() => top !== id && front(id)} style={{ zIndex: 10 + z, transform: full ? undefined : `translate(${p.x}px,${p.y}px)` }}
         className={z < 0 ? 'hidden' : 'absolute flex flex-col overflow-hidden border border-line bg-surf text-ink shadow-2xl ' + (full ? 'inset-0' : 'inset-0 md:inset-auto md:left-[14%] md:top-6 md:h-[75%] md:w-[68%] md:resize md:rounded-lg')}>
@@ -85,10 +88,12 @@ export default function RemoteDesktop({ dev, send, note, live, status, onClose, 
           onDoubleClick={() => setBig(b => ({ ...b, [id]: !b[id] }))}
           onPointerDown={e => { if (full || e.target.closest('button') || window.innerWidth < 768) return; drag.current = { x: e.clientX - p.x, y: e.clientY - p.y }; e.currentTarget.setPointerCapture(e.pointerId); }}
           onPointerMove={e => { const d = drag.current; if (d) setPos(o => ({ ...o, [id]: { x: e.clientX - d.x, y: Math.max(-24, e.clientY - d.y) } })); }} onPointerUp={() => { drag.current = null; }}>
-          <b className="flex-1 truncate text-sm font-medium">{title}</b>
+          <b className="flex-1 truncate text-sm font-medium">{alone ? solo : title}</b>
+          {alone ? <button className="h-9 px-3 text-sm" onClick={() => close(id)}>Back</button> : <>
           <button aria-label={`Minimize ${title}`} className="h-9 w-11" onClick={() => hide(id)}><Minus size={16} className="mx-auto" /></button>
           {!phone && <button aria-label={`Maximize ${title}`} className="h-9 w-11" onClick={() => setBig(b => ({ ...b, [id]: !b[id] }))}><Square size={13} className="mx-auto" /></button>}
           <button aria-label={`Close ${title}`} className="h-9 w-11 hover:bg-red-600 hover:text-white" onClick={() => close(id)}><X size={16} className="mx-auto" /></button>
+          </>}
         </div>
         <div className="min-h-0 flex-1 overflow-auto p-2">{children}</div>
       </section>);
@@ -128,7 +133,7 @@ export default function RemoteDesktop({ dev, send, note, live, status, onClose, 
           <button role="menuitem" className="block w-full rounded p-2 text-left hover:bg-soft" onClick={() => toggleLock(menu.a)}>{menu.a.on ? 'Unlock' : 'Lock'}</button>
         </div>}
       </main>
-      <nav aria-label="Taskbar" className="flex items-center gap-1 overflow-x-auto border-t border-line bg-surf px-2 py-0.5 text-ink">
+      <nav aria-label="Taskbar" className={(solo ? 'hidden ' : 'flex ') + "items-center gap-1 overflow-x-auto border-t border-line bg-surf px-2 py-0.5 text-ink"}>
         <div className="flex flex-1 items-center justify-center gap-1">
           {tool('Start', LayoutGrid, () => setStart(v => !v), 'text-blue-600')}
           {!phone && <button onClick={() => setStart(true)} className="hidden h-9 w-44 items-center gap-2 rounded-full border border-line bg-soft px-3 text-sm text-muted md:flex"><Search size={16} />Search</button>}
