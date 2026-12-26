@@ -1,13 +1,25 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, ArrowUp, Download, File, Folder, HardDrive, Image as Img, Lock, LockOpen, Monitor, MoreHorizontal, RotateCw, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ArrowUp, Download, File, Folder, HardDrive, Image as Img, Lock, LockOpen, Monitor, MoreHorizontal, RotateCw, Trash2, AppWindow, ExternalLink, FileArchive, FileCode, FileCog, FileSpreadsheet, FileText, FileType, Film, Music, Presentation } from 'lucide-react';
 import { api } from '../lib/store';
 
 const TYPES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', mp4: 'video/mp4', mp3: 'audio/mpeg' };
 const ext = n => (n.includes('.') ? n.split('.').pop().toLowerCase() : '');
 const size = s => (s > 1048576 ? (s / 1048576).toFixed(1) + ' MB' : Math.ceil(s / 1024) + ' KB');
 
-export default function Explorer({ dev, gallery }) {
+/* one icon and colour for each kind of file */
+const KINDS = [
+  ['jpg jpeg png gif webp bmp heic svg', Img, 'text-sky-500'], ['mp4 mkv avi mov webm 3gp', Film, 'text-purple-500'], ['mp3 wav m4a aac ogg flac', Music, 'text-pink-500'],
+  ['pdf', FileType, 'text-red-600'], ['doc docx rtf odt', FileText, 'text-blue-600'], ['xls xlsx csv ods', FileSpreadsheet, 'text-green-600'], ['ppt pptx odp', Presentation, 'text-orange-600'],
+  ['zip rar 7z gz tar', FileArchive, 'text-amber-600'], ['js jsx ts tsx py java kt c cpp h html css json php sh sql xml', FileCode, 'text-teal-600'],
+  ['exe msi apk bat cmd lnk', AppWindow, 'text-indigo-500'], ['dll sys ini env cfg log', FileCog, 'text-slate-500'], ['txt md', FileText, 'text-slate-500']
+];
+function TypeIcon({ name }) {
+  const [, I, color] = KINDS.find(k => k[0].split(' ').includes(ext(name))) || [0, File, 'text-muted'];
+  return <I size={20} className={color} />;
+}
+
+export default function Explorer({ dev, gallery, onScreen }) {
   const phone = dev.type === 'phone', start = gallery ? '~pictures' : '';
   const [hist, setHist] = useState({ list: [start], i: 0 }), [path, setPath] = useState(''), [items, setItems] = useState([]), [msg, setMsg] = useState('');
   const [q, setQ] = useState(''), [sort, setSort] = useState('n'), [menu, setMenu] = useState(null), [file, setFile] = useState(null), [tick, setTick] = useState(0), [locks, setLocks] = useState({});
@@ -17,6 +29,19 @@ export default function Explorer({ dev, gallery }) {
     fs({ path: want }).then(r => { if (gone) return; setItems(r.items || []); setPath(r.path || want); setMsg(r.err || ''); }).catch(e => !gone && setMsg(e.message));
     return () => { gone = true; };
   }, [want, tick, dev.devId]);
+  const [side, setSide] = useState({ drives: [], folders: [], home: '' });
+  useEffect(() => {   // the sidebar shows what this device really has
+    const get = p => fs({ path: p }).catch(() => ({ items: [] }));
+    Promise.all([get(''), phone ? null : get('~home')]).then(([root, home]) => {
+      const dirs = r => (r?.items || []).filter(f => f.d && !f.n.startsWith('.') && f.n !== 'AppData').map(f => f.n);
+      setSide(phone ? { drives: [], folders: dirs(root), home: root.path || '' } : { drives: dirs(root), folders: dirs(home), home: home.path === '~home' ? '' : home.path || '' });
+    });
+  }, [dev.devId]);
+  const onDevice = async (f, run) => {
+    setMsg(`Opening ${f.n} on ${dev.name}...`);
+    try { const r = await fs({ path: child(f.n), run }); if (r.opened) { setMsg(''); onScreen?.(); } else setMsg(r.err || 'Update FreeLock on the computer to open files there'); }
+    catch (e) { setMsg(e.message); }
+  };
   useEffect(() => () => { if (file) URL.revokeObjectURL(file.url); }, [file]);
 
   const go = p => { setFile(null); setHist(h => ({ list: [...h.list.slice(0, h.i + 1), p], i: h.i + 1 })); };
@@ -69,10 +94,10 @@ export default function Explorer({ dev, gallery }) {
       </div>
       {msg && <p role="status" className="py-1 text-center text-muted">{msg}</p>}
       <div className="flex min-h-0 flex-1">
-        <aside className="hidden w-40 shrink-0 border-r border-line pr-1 md:block">
+        <aside className="hidden w-44 shrink-0 overflow-auto border-r border-line pr-1 md:block">
           {item(phone ? 'This phone' : 'This PC', Monitor, () => go(''))}
-          {!phone && item('Desktop', HardDrive, () => go('~desktop'))}
-          {item('Pictures', Img, () => go('~pictures'))}
+          {side.home && side.folders.map(n => item(n, Folder, () => go(side.home.replace(/[\\/]+$/, '') + (phone || side.home.startsWith('/') ? '/' : '\\') + n)))}
+          {side.drives.map(n => item(n, HardDrive, () => go(n)))}
         </aside>
         {file ? (
           <div className="flex-1 overflow-auto p-2 text-center">
@@ -85,7 +110,7 @@ export default function Explorer({ dev, gallery }) {
             {rows.map(f => (
               <div key={f.n} onContextMenu={e => context(e, f)} className="flex min-h-10 items-center gap-2 rounded px-2 hover:bg-soft">
                 <button onClick={() => open(f)} className="flex min-w-0 flex-1 items-center gap-2 py-2 text-left">
-                  <span className="relative">{f.d ? <Folder size={18} className="fill-amber-300 text-amber-500" /> : TYPES[ext(f.n)] ? <Img size={18} /> : <File size={18} />}{f.d && locked(child(f.n)) && <Lock size={10} className="absolute -left-1 -top-1 text-blue-600" />}</span>
+                  <span className="relative">{f.d ? <Folder size={18} className="fill-amber-300 text-amber-500" /> : <TypeIcon name={f.n} />}{f.d && locked(child(f.n)) && <Lock size={10} className="absolute -left-1 -top-1 text-blue-600" />}</span>
                   <span className="truncate">{f.n}</span>
                 </button>
                 <span className="hidden w-32 text-muted md:block">{f.m ? new Date(f.m * 1000).toLocaleDateString() : ''}</span>
@@ -98,8 +123,10 @@ export default function Explorer({ dev, gallery }) {
         )}
       </div>
       <p className="border-t border-line pt-1 text-xs text-muted">{rows.length} items</p>
-      {menu && <div role="menu" className="fixed z-50 w-44 rounded-lg border border-line bg-surf p-1 shadow-xl" style={{ left: Math.min(menu.x, window.innerWidth - 184), top: Math.min(menu.y, window.innerHeight - 180) }}>
+      {menu && <div role="menu" className="fixed z-50 w-44 rounded-lg border border-line bg-surf p-1 shadow-xl" style={{ left: Math.min(menu.x, window.innerWidth - 184), top: Math.min(menu.y, window.innerHeight - 260) }}>
         {item('Open', Folder, () => open(menu.f))}
+        {!phone && !menu.f.d && item('Open on device', ExternalLink, () => onDevice(menu.f, 'open'))}
+        {!phone && !menu.f.d && item('Open with...', AppWindow, () => onDevice(menu.f, 'with'))}
         {!menu.f.d && item('Download', Download, () => fetchFile(menu.f.n, true))}
         {menu.f.d && item(locked(child(menu.f.n)) ? 'Unlock' : 'Lock', Lock, () => lock(child(menu.f.n)))}
         {!phone && path && item('Delete', Trash2, () => remove(menu.f))}

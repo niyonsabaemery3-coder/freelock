@@ -19,7 +19,7 @@ except Exception as e:  # headless Linux etc.: the screen can still be viewed, i
     mouse = keyboard = Button = Key = None
     print('Note: mouse/keyboard control unavailable (%s)' % e)
 
-AGENT_VERSION = 14          # raise this number whenever the agent changes: computers then offer "Update now"
+AGENT_VERSION = 15          # raise this number whenever the agent changes: computers then offer "Update now"
 CFG = os.path.expanduser('~/.freelock.json')
 HOSTS = r'C:\Windows\System32\drivers\etc\hosts' if os.name == 'nt' else '/etc/hosts'
 BEGIN, END = '# FreeLock begin', '# FreeLock end'
@@ -780,7 +780,14 @@ class Core:
                 path = out['path'] = one if os.environ.get('OneDrive') and os.path.isdir(one) else os.path.join(os.path.expanduser('~'), 'Desktop')
             if path == '~publicdesktop': path = out['path'] = os.path.join(os.environ.get('PUBLIC', ''), 'Desktop')
             if path == '~wallpaper': path = os.path.join(os.environ.get('APPDATA', ''), 'Microsoft', 'Windows', 'Themes', 'TranscodedWallpaper')
-            if m.get('del'):
+            if path == '~home': path = out['path'] = os.path.expanduser('~')
+            if m.get('run'):
+                if os.name != 'nt' or not os.path.isfile(path): out['err'] = 'This file cannot be opened.'
+                else:
+                    if m['run'] == 'with': subprocess.Popen(['rundll32.exe', 'shell32.dll,OpenAs_RunDLL', os.path.abspath(path)])
+                    else: os.startfile(path)
+                    out['opened'] = True
+            elif m.get('del'):
                 if os.name != 'nt' or not os.path.exists(path) or os.path.dirname(os.path.abspath(path)) == os.path.abspath(path): out['err'] = 'This item cannot be deleted.'
                 else:
                     import ctypes

@@ -106,8 +106,8 @@ export default function RemoteDesktop({ dev, send, note, live, status, onClose, 
           {[['This PC', Folder, 'files'], ['Gallery', Img, 'gallery']].map(([t, I, id]) => <button key={id} onClick={() => show(id)} className="flex h-24 w-20 flex-col items-center gap-1 p-1 text-xs text-white [text-shadow:0_1px_3px_#000]"><I size={42} />{phone && id === 'files' ? 'Files' : t}</button>)}
           {apps === null ? <p className="p-4 text-sm text-white">Loading apps...</p> : home.map(a => icon(a, true))}
         </div>
-        {open.includes('files') && win('files', 'File Explorer', <Explorer dev={dev} />)}
-        {open.includes('gallery') && win('gallery', 'Gallery', <Explorer dev={dev} gallery />)}
+        {open.includes('files') && win('files', 'File Explorer', <Explorer dev={dev} onScreen={() => show('screen')} />)}
+        {open.includes('gallery') && win('gallery', 'Gallery', <Explorer dev={dev} gallery onScreen={() => show('screen')} />)}
         {open.includes('settings') && win('settings', 'Settings', <div className="space-y-4 p-2 text-sm">
           <div><b>Background</b><p className="text-muted">Changes here affect this remote view only, not the device.</p>
             <input type="file" accept="image/*" aria-label="Choose a background" onChange={wallpaper} className="mt-2 block" />
