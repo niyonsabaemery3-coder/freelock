@@ -84,18 +84,25 @@ export default function RemoteDesktop({ dev, send, note, live, status, onClose, 
     return (
       <section key={id} aria-label={title} onPointerDown={() => top !== id && front(id)} style={{ zIndex: 10 + z, transform: full ? undefined : `translate(${p.x}px,${p.y}px)` }}
         className={z < 0 ? 'hidden' : 'absolute flex flex-col overflow-hidden border border-line bg-surf text-ink shadow-2xl ' + (full ? 'inset-0' : 'inset-0 md:inset-auto md:left-[14%] md:top-6 md:h-[75%] md:w-[68%] md:resize md:rounded-lg')}>
+        {alone ? (
+          // Nothing but the app itself: no wallpaper, no icons, no taskbar behind it -- just a tiny floating
+          // way back, which fades to a dot when untouched so it reads as "this app", not "a desktop".
+          <button aria-label="Back" title="Back to the device" onClick={() => close(id)}
+            className="absolute left-2 top-2 z-10 flex h-8 items-center gap-1 rounded-full bg-black/45 px-3 text-xs font-medium text-white opacity-40 backdrop-blur transition-opacity hover:opacity-100 focus:opacity-100">
+            ‹ Back
+          </button>
+        ) : (
         <div className="flex h-9 shrink-0 touch-none select-none items-center pl-3"
           onDoubleClick={() => setBig(b => ({ ...b, [id]: !b[id] }))}
           onPointerDown={e => { if (full || e.target.closest('button') || window.innerWidth < 768) return; drag.current = { x: e.clientX - p.x, y: e.clientY - p.y }; e.currentTarget.setPointerCapture(e.pointerId); }}
           onPointerMove={e => { const d = drag.current; if (d) setPos(o => ({ ...o, [id]: { x: e.clientX - d.x, y: Math.max(-24, e.clientY - d.y) } })); }} onPointerUp={() => { drag.current = null; }}>
-          <b className="flex-1 truncate text-sm font-medium">{alone ? solo : title}</b>
-          {alone ? <button className="h-9 px-3 text-sm" onClick={() => close(id)}>Back</button> : <>
+          <b className="flex-1 truncate text-sm font-medium">{title}</b>
           <button aria-label={`Minimize ${title}`} className="h-9 w-11" onClick={() => hide(id)}><Minus size={16} className="mx-auto" /></button>
           {!phone && <button aria-label={`Maximize ${title}`} className="h-9 w-11" onClick={() => setBig(b => ({ ...b, [id]: !b[id] }))}><Square size={13} className="mx-auto" /></button>}
           <button aria-label={`Close ${title}`} className="h-9 w-11 hover:bg-red-600 hover:text-white" onClick={() => close(id)}><X size={16} className="mx-auto" /></button>
-          </>}
         </div>
-        <div className="min-h-0 flex-1 overflow-auto p-2">{children}</div>
+        )}
+        <div className={alone ? 'min-h-0 flex-1 overflow-auto bg-black' : 'min-h-0 flex-1 overflow-auto p-2'}>{children}</div>
       </section>);
   };
   const found = (apps || []).filter(a => a.n.toLowerCase().includes(q.trim().toLowerCase()));
