@@ -20,7 +20,7 @@ except Exception as e:  # headless Linux etc.: the screen can still be viewed, i
     mouse = keyboard = Button = Key = None
     print('Note: mouse/keyboard control unavailable (%s)' % e)
 
-AGENT_VERSION = 19          # raise this number whenever the agent changes: computers then offer "Update now"
+AGENT_VERSION = 20          # raise this number whenever the agent changes: computers then offer "Update now"
 CFG = os.path.expanduser('~/.freelock.json')
 HOSTS = r'C:\Windows\System32\drivers\etc\hosts' if os.name == 'nt' else '/etc/hosts'
 BEGIN, END = '# FreeLock begin', '# FreeLock end'
@@ -631,6 +631,146 @@ def window_area(h):
     return {'left': r.left, 'top': r.top, 'width': r.right - r.left, 'height': r.bottom - r.top}
 
 
+# ---------------------------------------------------------------- one app only: its own isolated Windows desktop
+VK = {'Enter': 0x0D, 'Backspace': 0x08, 'Tab': 0x09, 'Escape': 0x1B, 'ArrowLeft': 0x25, 'ArrowUp': 0x26, 'ArrowRight': 0x27, 'ArrowDown': 0x28,
+      'Delete': 0x2E, 'Home': 0x24, 'End': 0x23, 'PageUp': 0x21, 'PageDown': 0x22, ' ': 0x20, 'Shift': 0x10, 'Control': 0x11, 'Alt': 0x12, 'Meta': 0x5B}
+
+
+def _winsta_name():
+    import ctypes
+    from ctypes import wintypes
+    u = ctypes.windll.user32
+    h = u.GetProcessWindowStation()
+    buf = ctypes.create_unicode_buffer(256); n = wintypes.DWORD()
+    u.GetUserObjectInformationW(h, 2, buf, 256, ctypes.byref(n))     # UOI_NAME = 2
+    return buf.value
+
+
+def enum_desktop_windows(hdesk):
+    import ctypes
+    from ctypes import wintypes
+    found = []
+    def cb(h, _):
+        if ctypes.windll.user32.IsWindowVisible(wintypes.HWND(h)): found.append(h)
+        return True
+    ctypes.windll.user32.EnumDesktopWindows(wintypes.HDESK(hdesk), ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(cb), 0)
+    return found
+
+
+def top_window(hdesk):
+    import ctypes
+    wins = enum_desktop_windows(hdesk)
+    for h in wins:
+        if ctypes.windll.user32.GetWindowTextLengthW(h): return h
+    return wins[0] if wins else None
+
+
+def grab_desktop_pixels(w, h):
+    """Call only from the thread that already attached itself to the target desktop (see SoloApp)."""
+    import ctypes
+    from ctypes import wintypes
+    u, gdi = ctypes.windll.user32, ctypes.windll.gdi32
+    hdc = u.GetDC(0)
+    mem = gdi.CreateCompatibleDC(hdc); bmp = gdi.CreateCompatibleBitmap(hdc, w, h)
+    gdi.SelectObject(mem, bmp); gdi.BitBlt(mem, 0, 0, w, h, hdc, 0, 0, 0x00CC0020)   # SRCCOPY
+
+    class BMI(ctypes.Structure):
+        _fields_ = [('biSize', wintypes.DWORD), ('biWidth', wintypes.LONG), ('biHeight', wintypes.LONG), ('biPlanes', wintypes.WORD),
+                    ('biBitCount', wintypes.WORD), ('biCompression', wintypes.DWORD), ('biSizeImage', wintypes.DWORD),
+                    ('biXPelsPerMeter', wintypes.LONG), ('biYPelsPerMeter', wintypes.LONG), ('biClrUsed', wintypes.DWORD), ('biClrImportant', wintypes.DWORD)]
+    bmi = BMI(); bmi.biSize = ctypes.sizeof(bmi); bmi.biWidth = w; bmi.biHeight = -h; bmi.biPlanes = 1; bmi.biBitCount = 32; bmi.biCompression = 0
+    buf = (ctypes.c_ubyte * (w * h * 4))()
+    gdi.GetDIBits(mem, bmp, 0, h, buf, ctypes.byref(bmi), 0)
+    gdi.DeleteObject(bmp); gdi.DeleteDC(mem); u.ReleaseDC(0, hdc)
+    return Image.frombuffer('RGB', (w, h), bytes(buf), 'raw', 'BGRX', 0, 1)
+
+
+def solo_input(hwnd, m, size):
+    import ctypes
+    u = ctypes.windll.user32
+    t = m.get('t'); lp = lambda x, y: (y << 16) | (x & 0xFFFF)
+    if t in ('move', 'down', 'up'):
+        x = int(min(1, max(0, float(m.get('x', 0)))) * size[0]); y = int(min(1, max(0, float(m.get('y', 0)))) * size[1])
+        if t == 'move': u.PostMessageW(hwnd, 0x0200, 0, lp(x, y))
+        else:
+            msg = {0: (0x0201, 0x0202), 1: (0x0207, 0x0208), 2: (0x0204, 0x0205)}.get(m.get('b', 0), (0x0201, 0x0202))
+            u.PostMessageW(hwnd, msg[0] if t == 'down' else msg[1], 1, lp(x, y))
+    elif t == 'wheel':
+        u.PostMessageW(hwnd, 0x020A, int(-float(m.get('dy', 0))) << 16, 0)
+    elif t == 'key':
+        k = str(m.get('k', '')); vk = VK.get(k) or (u.VkKeyScanW(ord(k)) & 0xFF if len(k) == 1 else None)
+        if vk: u.PostMessageW(hwnd, 0x0100 if m.get('down') else 0x0101, vk, 0)
+    elif t == 'type':
+        for ch in str(m.get('text', ''))[:200]: u.PostMessageW(hwnd, 0x0102, ord(ch), 0)
+
+
+class SoloApp:
+    """Runs one app on its own Windows desktop (a separate GUI session next to the real one): the computer's own
+    screen, mouse and keyboard are untouched, and nothing the app shows or receives reaches them. Only for a plain
+    .exe on Windows -- modern apps that lean on GPU compositing (Chrome, Electron, some games) can render blank here,
+    since that drawing path is tied to the one interactive desktop; those fall back to the window-only mode below."""
+    def __init__(self, label):
+        import ctypes
+        self.name = 'FreeLock-' + re.sub(r'\W+', '', label)[:24] + '-' + str(os.getpid())
+        self.hdesk = ctypes.windll.user32.CreateDesktopW(self.name, None, None, 0, 0x10000000, None)   # GENERIC_ALL
+        self.size = (ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1))
+        self.img, self.lock, self.hwnd, self.proc, self.stop = None, threading.Lock(), None, None, False
+        self.ready = bool(self.hdesk)
+        if self.ready: self.thread = threading.Thread(target=self._pump, daemon=True); self.thread.start()
+
+    def _pump(self):
+        import ctypes
+        ctypes.windll.user32.SetThreadDesktop(self.hdesk)
+        while not self.stop:
+            try:
+                if not self.hwnd: self.hwnd = top_window(self.hdesk)
+                im = grab_desktop_pixels(*self.size)
+                with self.lock: self.img = im
+            except Exception: pass
+            time.sleep(1 / 20)
+
+    def launch(self, exe, args=''):
+        import ctypes
+        from ctypes import wintypes
+        class STARTUPINFO(ctypes.Structure):
+            _fields_ = [('cb', wintypes.DWORD), ('lpReserved', wintypes.LPWSTR), ('lpDesktop', wintypes.LPWSTR), ('lpTitle', wintypes.LPWSTR),
+                        ('dwX', wintypes.DWORD), ('dwY', wintypes.DWORD), ('dwXSize', wintypes.DWORD), ('dwYSize', wintypes.DWORD),
+                        ('dwXCountChars', wintypes.DWORD), ('dwYCountChars', wintypes.DWORD), ('dwFillAttribute', wintypes.DWORD),
+                        ('dwFlags', wintypes.DWORD), ('wShowWindow', wintypes.WORD), ('cbReserved2', wintypes.WORD),
+                        ('lpReserved2', ctypes.c_void_p), ('hStdInput', wintypes.HANDLE), ('hStdOutput', wintypes.HANDLE), ('hStdError', wintypes.HANDLE)]
+        class PROCESS_INFORMATION(ctypes.Structure):
+            _fields_ = [('hProcess', wintypes.HANDLE), ('hThread', wintypes.HANDLE), ('dwProcessId', wintypes.DWORD), ('dwThreadId', wintypes.DWORD)]
+        si = STARTUPINFO(); si.cb = ctypes.sizeof(si); si.lpDesktop = _winsta_name() + '\\' + self.name
+        si.dwFlags = 1; si.wShowWindow = 1
+        pi = PROCESS_INFORMATION()
+        cmd = ctypes.create_unicode_buffer('"%s" %s' % (exe, args or ''))
+        ok = ctypes.windll.kernel32.CreateProcessW(None, cmd, None, None, False, 0x08000000, None, os.path.dirname(exe) or None, ctypes.byref(si), ctypes.byref(pi))
+        if ok: self.proc = pi.hProcess
+        return bool(ok)
+
+    def frame(self):
+        with self.lock: return self.img
+
+    def input(self, m):
+        if self.hwnd: solo_input(self.hwnd, m, self.size)
+
+    def close(self):
+        import ctypes
+        self.stop = True
+        try:
+            if self.proc: ctypes.windll.kernel32.TerminateProcess(self.proc, 0)
+        except Exception: pass
+        try: ctypes.windll.user32.CloseDesktop(self.hdesk)
+        except Exception: pass
+
+
+def encode_solo_jpeg(im, size, quality):
+    k = max(im.size) / size
+    im2 = im.resize((int(im.width / k), int(im.height / k)), Image.BILINEAR, reducing_gap=2.0) if k > 1 else im
+    buf = io.BytesIO(); im2.save(buf, 'JPEG', quality=quality)
+    return zlib.adler32(buf.getvalue()), buf.getvalue()
+
+
 async def stream(ws, st, mon):
     """Real-time pacing, like a video call: at most 2 frames travel at a time, so the picture is never old. The viewer says 'ack' for each frame it draws."""
     last, sent = None, 0
@@ -642,11 +782,16 @@ async def stream(ws, st, mon):
                 if time.time() - sent > 2: st['inflight'] = 0; st['times'] = []      # acknowledgements got lost: start again
                 await asyncio.sleep(0.008); continue
             t0 = time.time(); size, q = LEVELS[st.get('lvl', 1)]
-            area = mon
-            if st.get('win'):
-                area = st['area'] = window_area(st['win'])
-                if area is None: await asyncio.sleep(0.3); continue      # app closed or minimized: show nothing else
-            crc, jpg = await asyncio.to_thread(grab_jpeg, sc, area, size, q)
+            if st.get('solo'):
+                im = st['solo'].frame()
+                if im is None: await asyncio.sleep(0.1); continue
+                crc, jpg = await asyncio.to_thread(encode_solo_jpeg, im, size, q)
+            else:
+                area = mon
+                if st.get('win'):
+                    area = st['area'] = window_area(st['win'])
+                    if area is None: await asyncio.sleep(0.3); continue      # app closed or minimized: show nothing else
+                crc, jpg = await asyncio.to_thread(grab_jpeg, sc, area, size, q)
             if crc != last or time.time() - sent > 1:        # screen did not change: send nothing (fast + saves data)
                 await ws.send(jpg); last, sent = crc, time.time()
                 st['inflight'] = st.get('inflight', 0) + 1; st.setdefault('times', []).append(sent)
@@ -1031,17 +1176,27 @@ class Core:
                                 if self.scan_evt: self.scan_evt.set()
                             elif t == 'viewers':
                                 st['n'] = m['n']; st['inflight'] = 0; st['times'] = []
-                                if not m['n']: st['win'] = st['area'] = None
+                                if not m['n']:
+                                    if st.get('solo'): st['solo'].close()
+                                    st['solo'] = st['win'] = st['area'] = None
                                 self.ui.emit('state', 'busy' if m['n'] else 'online', ('Connected: %s' % ', '.join(m.get('ips') or ['someone'])) if m['n'] else 'Online - ready for connections', m['n'], m.get('ips') or [])
                             elif t == 'launch' and st['n'] > 0:
-                                before = {w[0] for w in list_windows()}
-                                ok, msg = await asyncio.to_thread(launch_app, str(m.get('n', '')), str(m.get('p', '')))
-                                st['win'] = st['area'] = None
-                                if ok and m.get('solo'):
-                                    h = await asyncio.to_thread(find_window, str(m.get('n', '')), str(m.get('p', '')), before)
-                                    if h:
-                                        bring_front(h); st['area'] = window_area(h); st['win'] = h
-                                    else: ok, msg = False, 'The app window was not found, so the whole screen is shown.'
+                                n_, p_ = str(m.get('n', '')), str(m.get('p', ''))
+                                if st.get('solo'): st['solo'].close()
+                                st['solo'] = st['win'] = st['area'] = None
+                                if m.get('solo') and os.name == 'nt' and p_ and os.path.exists(p_):
+                                    solo = SoloApp(n_ or 'app')
+                                    ok, msg = (True, '') if solo.ready and solo.launch(p_) else (False, 'Could not open its own desktop; opening normally instead.')
+                                    if ok: st['solo'] = solo
+                                    else:
+                                        solo.close(); ok, msg = await asyncio.to_thread(launch_app, n_, p_)
+                                else:
+                                    before = {w[0] for w in list_windows()}
+                                    ok, msg = await asyncio.to_thread(launch_app, n_, p_)
+                                    if ok and m.get('solo'):
+                                        h = await asyncio.to_thread(find_window, n_, p_, before)
+                                        if h: bring_front(h); st['area'] = window_area(h); st['win'] = h
+                                        else: ok, msg = False, 'The app window was not found, so the whole screen is shown.'
                                 await ws.send(json.dumps({'t': 'launched', 'n': m.get('n', ''), 'ok': ok, 'msg': msg}))
                             elif t == 'uninstall_self' and st['n'] > 0:
                                 await ws.send(json.dumps({'t': 'launched', 'n': 'FreeLock', 'ok': False, 'msg': 'FreeLock is being removed from this computer.'}))
@@ -1052,14 +1207,17 @@ class Core:
                                 else: msg = 'Uninstall is not supported on this computer yet.'
                                 await ws.send(json.dumps({'t': 'launched', 'n': m.get('n', ''), 'ok': False, 'msg': msg}))
                             elif t == 'wake' and st['n'] > 0: wake_screen()
-                            elif t == 'unfocus' and st['n'] > 0: st['win'] = st['area'] = None
+                            elif t == 'unfocus' and st['n'] > 0:
+                                if st.get('solo'): st['solo'].close()
+                                st['solo'] = st['win'] = st['area'] = None
                             elif t == 'allow': TEMP[(m['kind'], str(m['n']).lower())] = time.time() + int(m['secs'])
                             elif t == 'fs': threading.Thread(target=self.do_fs, args=(m,), daemon=True).start()
                             elif t == 'request': self.ui.emit('request', m['rid'], m.get('ip', '?'), bool(m.get('keyed')))
                             elif t == 'cancel': self.ui.emit('cancel', m['rid'])
                             elif t == 'error': self.ui.emit('state', 'error', m['msg'], 0, []); print(m['msg']); return
                             elif st['n'] > 0:
-                                if not st.get('win'): handle(m, mon)
+                                if st.get('solo'): st['solo'].input(m)
+                                elif not st.get('win'): handle(m, mon)
                                 elif st.get('area'): handle(m, st['area'])
                     finally:
                         task.cancel(); inv.cancel(); st['n'] = 0; self.ws = None
